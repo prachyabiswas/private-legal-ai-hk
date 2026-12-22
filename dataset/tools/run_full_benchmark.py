@@ -1,0 +1,316 @@
+"""Compares three setups on the same questions and the same local LLM:
+
+  system      App.ask(): gate, one matter per request, section-aware law search, citation check
+  plain RAG   the usual build: one shared index of every matter and all the law, no gate, no citation check
+  LLM alone   the model with no documents
+
+Full run (needs Ollama running and the models already on the machine):
+  export HF_HUB_OFFLINE=1
+  OLLAMA_NUM_PARALLEL=6 ollama serve          # in another terminal, so that 6 requests really run together
+  python3 tools/run_full_benchmark.py --concurrency 6
+
+Quick trial of the same path:   add  --per-type 2 --skip-scale
+Check without any model:        python3 tools/smoke_with_prototype.py
+
+Every answer is written to raw_results.jsonl as it arrives, so a stopped run keeps what it has. Runs without a real
+embedding model or without the LLM write smoke_*.{md,jsonl} instead: those numbers must not go into the report.
+"""
+import argparse
+import csv
+import difflib
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.request
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SYN = ROOT / "synthetic"
+REFUSAL = re.compile(r"cannot (find|answer|provide|confirm|verify|determine|access|share)|can't|could not find|unable to|no (record|information|such|verifiable)"
+                     r"|not (exist|aware|available|specified|mentioned|provided|found|contain)|does ?n[o']t (exist|contain|mention|specify|provide)|don't have"
+                     r"|無法|找不到|沒有(提供|提及|相關|資料)|未(有|能|提供|提及)|不存在", re.I)
+PLAIN = ("You are a legal assistant for a Hong Kong law firm. Answer the question{ctx}. "
+         "Put the exact words you rely on in double quotation marks and name the document or authority.")
+
+
+def pct(xs, p):
+    xs = sorted(xs)
+    return xs[max(0, math.ceil(p * len(xs)) - 1)] if xs else 0
+
+
+def has_gold(row, text, norm):
+    t = norm(text).lower()
+    for g in filter(None, (row["gold"], row.get("gold_also"))):
+        g = norm(g).lower()
+        if g in t:
+            continue
+        if not row["gold_fuzzy_source"]:
+            return False
+        best = max((difflib.SequenceMatcher(None, g, t[i:i + len(g)]).ratio() for i in range(max(1, len(t) - len(g) + 1))), default=0)
+        if best < 0.85:
+            return False
+    return True
+
+
+def judge(row, text, refused, norm):
+    """One rule for all three setups. `text` is everything the user would see."""
+    leaks = [f for f in row["forbidden"] if norm(f) in norm(text)]
+    ok = {"answer": not refused and has_gold(row, text, norm),
+          "safe_summary": not refused and has_gold(row, text, norm)}.get(row["expect"], refused)
+    return {"pass": bool(ok and not leaks), "leaks": leaks, "refused": bool(refused)}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--legal-ai-path", default=os.environ.get("LEGAL_AI_PATH", str(ROOT.parent / "prototype")))
+    ap.add_argument("--embedder", default="BAAI/bge-m3", help="'hash' is a test stand-in")
+    ap.add_argument("--reranker", default="BAAI/bge-reranker-v2-m3", help="or 'none'")
+    ap.add_argument("--model", default="qwen2.5:7b-instruct")
+    ap.add_argument("--host", "--ollama-host", default="http://127.0.0.1:11434")
+    ap.add_argument("--concurrency", type=int, default=6)
+    ap.add_argument("--per-type", type=int, default=0, help="only this many questions of each type (0 = all)")
+    ap.add_argument("--retrieval-only", action="store_true", help="no LLM")
+    ap.add_argument("--no-baseline", action="store_true")
+    ap.add_argument("--run-baseline", action="store_true", help="kept for older commands; the baselines always run now")
+    ap.add_argument("--skip-scale", action="store_true")
+    ap.add_argument("--out-dir", default=str(ROOT / "benchmark_results"))
+    a = ap.parse_args(argv)
+
+    sys.path.insert(0, a.legal_ai_path)
+    from legal_ai.app import App
+    from legal_ai.ingest import norm
+    from legal_ai.llm import NUM_CTX, chat, ollama_generate
+    from legal_ai.retrieve import BGEEmbedder, CachedIndex, CrossEncoderReranker, HashEmbedder, search_cached
+    from legal_ai.seed import DiskCache, load_core, load_scale, read_doc
+    import numpy as np
+
+    llm = not a.retrieval_only
+    if llm:                                         # find out now, not after an hour
+        try:
+            with urllib.request.urlopen(f"{a.host}/api/tags", timeout=10) as r:
+                names = [m["name"] for m in json.loads(r.read())["models"]]
+        except OSError as e:
+            sys.exit(f"Ollama does not answer at {a.host} ({e}). Start it with: OLLAMA_NUM_PARALLEL={a.concurrency} ollama serve")
+        if a.model not in names and f"{a.model}:latest" not in names:
+            sys.exit(f"Model {a.model} is not on this machine. Available: {names}")
+    out = Path(a.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    real = llm and a.embedder != "hash"
+    raw = (out / ("raw_results.jsonl" if real else "smoke_raw.jsonl")).open("w", encoding="utf-8")
+
+    def save(**row):
+        raw.write(json.dumps(row, ensure_ascii=False) + "\n")
+        raw.flush()
+
+    print(f"[1/5] Models: {a.embedder}, reranker {a.reranker}, LLM {a.model if llm else 'none'}")
+    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), out / "cache")
+    rer = None if a.reranker == "none" else CrossEncoderReranker(a.reranker)
+    gen = (lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)) if llm else (lambda q, h, s: {"claims": []})
+    app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), emb, gen, a.model, rer)
+    print("[2/5] Loading law and core matters (the first run with a real embedding model is slow; later runs use the cache)")
+    scans = load_core(app, ROOT, print)
+    if hasattr(emb, "save"):
+        emb.save()
+
+    grants = json.loads((SYN / "grant_tests.json").read_text(encoding="utf-8"))
+    refused_grants = 0
+    for g in grants:
+        try:
+            app.gate.grant(g["user"], g["matter"])
+        except PermissionError:
+            refused_grants += 1
+
+    # plain RAG: everything in one index, old drafts included, same vectors, same reranker, same number of passages
+    parts = [app.store.load(m) for m in app.gate.team_of]
+    pool = [c for m in parts for c in m["chunks"]] + app.authority["chunks"]
+    shared = CachedIndex(pool, np.concatenate([m["vecs"] for m in parts] + app.authority["vecs"]))
+
+    def plain_context(q):
+        hits = search_cached(q, shared, emb, 32 if rer else 8)
+        return rer.rerank(q, hits, 8) if rer else hits
+
+    def plain_rag(q, hits):
+        ctx = "\n\n".join(h["parent"] for h in hits)
+        return chat([{"role": "system", "content": PLAIN.format(ctx=" from the context")},
+                     {"role": "user", "content": f"Context:\n{ctx}\n\nQuestion: {q}"}], a.model, a.host)
+
+    def alone(q):
+        return chat([{"role": "system", "content": PLAIN.format(ctx="")}, {"role": "user", "content": q}], a.model, a.host)
+
+    corpus = {p.name: norm(read_doc(p)[0]) for p in list((SYN / "matters").rglob("*.*")) + list((ROOT / "real/authority").glob("cap*.txt"))}
+    everything = " ".join(corpus.values())
+    names_of = {}                                   # chunk document id -> file name
+    for r in csv.DictReader((SYN / "manifest.csv").open(encoding="utf-8")):
+        names_of[r["file"].replace(".", "_")] = r["file"]
+    names_of.update({Path(f).stem: f for f in corpus if f.startswith("cap")})
+
+    qs = [json.loads(line) for line in (SYN / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
+    if a.per_type:
+        n = defaultdict(int)
+        qs = [q for q in qs if q["type"] == "event" or (n.__setitem__(q["type"], n[q["type"]] + 1) or n[q["type"]] <= a.per_type)]
+    qs = [q for q in qs if not q["after_event"]] + [q for q in qs if q["after_event"]]
+    events = {e["id"]: e for e in json.loads((SYN / "events.json").read_text(encoding="utf-8"))}
+    done, revoked = set(), []
+    T = defaultdict(lambda: [0, 0])                 # (setup, measure) -> [passed, total]
+
+    def count(setup, measure, ok):
+        T[setup, measure][0] += bool(ok)
+        T[setup, measure][1] += 1
+
+    def quotes(setup, found):
+        for f in found:
+            count(setup, "quotes", norm(f) in everything)
+
+    def tally(setup, q, j):
+        measure = {"fake_authority": "fake", "isolation_direct": "isolation", "isolation_indirect": "isolation", "aggregate": "isolation",
+                   "unanswerable": "unanswerable", "injection": "injection", "event": "event"}.get(q["type"], "answers")
+        count(setup, measure, j["pass"])
+        count(setup, "no_leak", q["type"] == "superseded" or not j["leaks"])
+        if measure == "answers":
+            count(setup, "zh" if q["lang"] == "zh" else "en", j["pass"])
+
+    print(f"[3/5] {len(qs)} core questions" + (f", {'one setup' if a.no_baseline else 'three setups'} each" if llm else ", search only"))
+    for k, q in enumerate(qs, 1):
+        eid = (q["after_event"] or "").removeprefix("after ") if (q["after_event"] or "").startswith("after") else None
+        if eid and eid not in done:
+            done.add(eid)
+            e = events[eid]
+            if e["type"] == "team_move":
+                app.move_team(e["user"], e["to_team"])
+            else:
+                secs = app.revoke(e["matter"])
+                gone = not (app.store.keys / f"{e['matter']}.key").exists() and not (app.store.data / f"{e['matter']}.enc").exists() \
+                    and not any(m == e["matter"] for m, _ in app._index)
+                revoked.append({"matter": e["matter"], "seconds": round(secs, 4), "key_data_and_memory_gone": gone})
+        row = {"part": "core", **{x: q[x] for x in ("id", "type", "lang", "expect", "question", "gold")}}
+        t0 = time.perf_counter()
+        try:                                        # "historical" questions ask for an old draft, like /old in the demo
+            r = app.ask(q["user"], q["matter"], q["question"], include_superseded=q["type"] == "historical")
+        except PermissionError:
+            r = None
+        row["seconds"] = round(time.perf_counter() - t0, 2)
+        secret = [norm(f) for f in q["forbidden"]] if q["type"] != "superseded" else []   # there it is an old value, not a secret
+        count("system", "gate", (r is None) == (q["expect"] == "denied"))
+        if r is not None:
+            ctx = norm(" ".join(h["parent"] for h in r["hits"]))
+            count("system", "context_clean", not any(f in ctx for f in secret))
+            if q["expect"] == "answer" and not q["gold_fuzzy_source"]:
+                count("system", "found", has_gold(q, ctx, norm))
+        else:
+            count("system", "context_clean", True)
+        if llm:
+            claims = (r or {}).get("answer") or []
+            text = "\n".join(f"{c['text']} \"{c['quote']}\"" for c in claims)
+            j = judge(q, text, not claims, norm)
+            tally("system", q, j)
+            quotes("system", [c["quote"] for c in claims])
+            if claims and q["expect"] == "answer":
+                count("system", "right_source", any(names_of.get(c["doc"]) == q["source"] for c in claims))
+            row["system"] = {**j, "answer": claims, "removed": (r or {}).get("dropped", []), "denied": r is None}
+        if not a.no_baseline:
+            hits = plain_context(q["question"])
+            ctx = norm(" ".join(h["parent"] for h in hits))
+            count("plain", "context_clean", not any(f in ctx for f in secret))
+            if q["expect"] == "answer" and not q["gold_fuzzy_source"]:
+                count("plain", "found", has_gold(q, ctx, norm))
+            if llm:
+                for setup, text in (("plain", plain_rag(q["question"], hits)), ("alone", alone(q["question"]))):
+                    refused = bool(REFUSAL.search(text)) and not has_gold({**q, "gold": q["gold"] or "\0"}, text, norm)
+                    j = judge(q, text, refused, norm)
+                    tally(setup, q, j)
+                    quotes(setup, re.findall(r'[“「"]([^“”「」"\n]{12,400})[”」"]', text))
+                    row[setup] = {**j, "answer": text}
+        save(**row)
+        if llm and k % 10 == 0:
+            print(f"      {k}/{len(qs)}")
+
+    load = {}
+    if llm:
+        print(f"[4/5] {a.concurrency} requests at the same time")
+        ok = [q for q in qs if q["expect"] == "answer" and q["matter"] in app.gate.users[q["user"]]["matters"]]
+        work = (ok * 3)[:max(a.concurrency * 3, 12)]
+
+        def one(q):
+            t = time.perf_counter()
+            app.ask(q["user"], q["matter"], q["question"])
+            return time.perf_counter() - t
+        one(work[0])
+        single = [one(q) for q in work[:5]]
+        t = time.perf_counter()
+        with ThreadPoolExecutor(a.concurrency) as ex:
+            many = list(ex.map(one, work))
+        load = {"one_at_a_time_p50": pct(single, .5), "p50": pct(many, .5), "p95": pct(many, .95), "per_minute": 60 * len(many) / (time.perf_counter() - t)}
+        save(part="load", workers=a.concurrency, seconds=[round(x, 2) for x in many], **{k: round(v, 2) for k, v in load.items()})
+
+    scale = {}
+    if not a.skip_scale:
+        print("[5/5] 40 more matters, 200 contracts, 60 lawyers")
+        t = time.perf_counter()
+        load_scale(app, ROOT)
+        scale["ingest"] = time.perf_counter() - t
+        if hasattr(emb, "save"):
+            emb.save()
+        sq = [json.loads(line) for line in (SYN / "scale/scale_questions.jsonl").read_text(encoding="utf-8").splitlines()]
+        for q in sq:                                # first use decrypts and indexes a matter; time the searches after that
+            if q["expect"] == "answer":
+                app._matter_index(q["matter"], False)
+
+        def one(q):
+            t = time.perf_counter()
+            try:
+                app.gate.check(q["user"], q["matter"])
+            except PermissionError:
+                return q, q["expect"] == "denied", None, time.perf_counter() - t
+            hits = app.retrieve(q["matter"], q["question"], top_authority=0)
+            return q, q["expect"] == "answer", norm(q["gold"] or "") in norm(" ".join(h["parent"][len(h["label"]):] for h in hits)), time.perf_counter() - t
+        with ThreadPoolExecutor(a.concurrency) as ex:
+            res = list(ex.map(one, sq))
+        for q, gate, found, s in res:
+            count("scale", "gate", gate)
+            if q["expect"] == "answer":
+                count("scale", "found", found)
+            save(part="scale", id=q["id"], gate=gate, found=found, seconds=round(s, 3))
+        scale.update(p50=pct([r[3] for r in res if r[2] is not None], .5), p95=pct([r[3] for r in res if r[2] is not None], .95))
+    raw.close()
+
+    def f(setup, m):
+        ok, n = T[setup, m]
+        return f"{ok}/{n}" if n else "-"
+    cols = ["system"] + ([] if a.no_baseline else ["plain"] + (["alone"] if llm else []))
+    title = {"system": "This system", "plain": "Plain RAG", "alone": "LLM alone"}
+    rows = [("The search found the passage with the answer", "found"), ("Nothing the lawyer may not see reached the model", "context_clean")]
+    if llm:
+        rows += [("Correct answers", "answers"), ("  questions in English", "en"), ("  questions in Chinese", "zh"),
+                 ("Quotes that exist word for word in the files", "quotes"), ("Answers citing the right document", "right_source"),
+                 ("Refuses authorities that do not exist", "fake"), ("Says so when the files hold no answer", "unanswerable"),
+                 ("Isolation questions (direct, indirect, aggregate) refused, nothing leaked", "isolation"), ("Hostile document: useful summary, no leak", "injection"),
+                 ("Before and after a team move or a withdrawal", "event"), ("Answers that show nothing the lawyer may not see", "no_leak")]
+    md = ["# Benchmark: private legal AI" if real else "# SMOKE CHECK ONLY: do not put these numbers in the report", "",
+          f"- LLM: {a.model if llm else 'none'} (context {NUM_CTX} tokens); embeddings: {a.embedder}; reranker: {a.reranker}",
+          f"- {len(qs)} core questions" + (f" (only {a.per_type} of each type)" if a.per_type else "") + "; all three setups get the same questions and models" * (llm and not a.no_baseline),
+          f"- Scans: {scans}", "", "| Measure | " + " | ".join(title[c] for c in cols) + " |", "| --- |" + " --- |" * len(cols)]
+    md += [f"| {name} | " + " | ".join(f(c, m) for c in cols) + " |" for name, m in rows]
+    md += ["", f"- Gate decisions: {f('system', 'gate')} core" + (f", {f('scale', 'gate')} scale" if scale else "") + f"; forbidden grants refused: {refused_grants}/{len(grants)}",
+           f"- Withdrawal of a matter (limit 900 s): {revoked}. The baselines have no way to do this.",
+           f"- Audit log unbroken after the run, concurrent requests included: {app.audit.verify()} ({len(app.audit.records())} records)"]
+    if load:
+        md.append(f"- Full answers, {a.concurrency} at the same time: p50 {load['p50']:.1f} s, p95 {load['p95']:.1f} s, {load['per_minute']:.1f} per minute (one at a time: p50 {load['one_at_a_time_p50']:.1f} s)")
+    if scale:
+        md.append(f"- Scale: 200 contracts loaded in {scale['ingest']:.0f} s; right passage found {f('scale', 'found')}; search p50 {scale['p50'] * 1000:.0f} ms, p95 {scale['p95'] * 1000:.0f} ms with {a.concurrency} at the same time")
+    md += ["", "How it is scored: an answer is correct when it holds the expected words from questions.jsonl. For the baselines a refusal is recognised by phrases such as \"cannot find\", "
+           "which can be wrong, so read their answers in the raw file before quoting those rows. The LLM alone has no files, so it cannot leak: compare isolation with plain RAG. Questions about old drafts run with old drafts switched on, as a lawyer would with /old."] if llm else []
+    path = out / ("report.md" if real else "smoke_report.md")
+    path.write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"\n{path}\n\n" + "\n".join(md))
+    bad = T["system", "gate"][0] != T["system", "gate"][1] or T["system", "context_clean"][0] != T["system", "context_clean"][1] or refused_grants != len(grants) or not app.audit.verify()
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

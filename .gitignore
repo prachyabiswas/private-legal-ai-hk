@@ -1,6 +1,16 @@
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.venv/
 .DS_Store
 .env
+
+# downloads
 hkel_download/
 CUADv1.json
+
+# caches, demo runs and runs without a real model
+prototype/cache/
+prototype/run/
+dataset/benchmark_results/cache/
+dataset/benchmark_results/smoke_*

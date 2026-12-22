@@ -1,0 +1,66 @@
+# The prototype
+
+A local assistant that answers from one matter's files and Hong Kong law, shows the exact quote behind every claim, and runs with the network off. To try it without any model, see the [main README](../README.md).
+
+## Set up once, with the network on
+
+```bash
+pip install -r requirements.txt
+ollama pull qwen2.5:7b-instruct
+python3 -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('BAAI/bge-m3'); CrossEncoder('BAAI/bge-reranker-v2-m3')"
+```
+
+## Run with the network off
+
+Start the model server in one terminal:
+
+```bash
+OLLAMA_NUM_PARALLEL=6 ollama serve
+```
+
+Then, in another:
+
+```bash
+export HF_HUB_OFFLINE=1
+python3 demo.py --dataset ../dataset
+
+cd ../dataset
+python3 tools/run_full_benchmark.py --per-type 2 --skip-scale    # a short trial first
+python3 tools/run_full_benchmark.py --concurrency 6              # the full benchmark
+```
+
+The first run embeds about 13,000 law passages, and the benchmark adds 200 contracts. That is slow without a GPU. The result is cached, so later runs start fast.
+
+Six requests at once need roughly 10 to 11 GB of memory for this 7B model. This is an estimate: about 5 GB for the model and 0.9 GB per request with a 16,384-token context. With less memory, lower `OLLAMA_NUM_PARALLEL`. Try other models with `--model`.
+
+## What to try in the demo
+
+| To see | Type |
+| --- | --- |
+| A normal question | `What is the current indemnity cap?` |
+| An old draft, marked as old | `/old What indemnity cap did the draft dated 3 March 2025 have?` |
+| A lawyer who changes team in the middle of a session | `/as edward.tam M-2025-014`, ask, `/move edward.tam dr`, ask again |
+| A law that does not exist | `What does Cap. 9999 say about phantom waivers?` |
+| A client who withdraws a matter | note an audit code, `/revoke M-2025-014`, ask again |
+| The audit of a request made before the withdrawal | `/audit <code>` |
+
+Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`.
+
+## Where each requirement is met
+
+| | What the code does | Where |
+| --- | --- | --- |
+| R1 house style | A fixed template per team, plus style notes learned from closed matters. A partner approves each note, and amounts are refused. Notes are used only inside their team and never across a conflict | `App.add_style` |
+| R2 withdrawal | Each matter, and the style learned from it, has its own key. Erasing removes access, key, data and the copy in memory. Access is checked before and after each answer, so an answer still being written when access ends is withheld | `App.revoke`, `App.ask` |
+| R3 offline | Everything talks to 127.0.0.1 only | `llm.py` |
+| R4 proof | The quote must be word for word in the source. Cases, chapters, sections and amounts named in a claim must be in the sources too. The log is hash-chained and holds no client text or file names | `verify.py`, `audit.py` |
+| R5 hostile files | Document text cannot leave its source block. Instructions in documents raise a warning. Dates come from the text and not the file. Old drafts are left out unless asked for, and then marked | `ingest.py`, `llm.py` |
+
+## Limits
+
+- The checks prove that a quote is real. They do not prove that the sentence around it reads the law correctly.
+- An answer in memory when a matter is withdrawn is withheld, but the text stays in that request until the model stops (10 minutes at most, the request timeout).
+- Someone who holds the log could guess the text behind the hash of a short passage. In production, use a keyed hash with the key kept elsewhere.
+- Users, teams and conflicts live in memory. A real system needs them in a database, with sign-in, and with the keys on a separate device.
+- Whether the style notes improve the writing has not been measured.
+- The Employment and IP teams are there to test conflicts inside one team.

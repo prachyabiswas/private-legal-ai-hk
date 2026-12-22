@@ -1,0 +1,8 @@
+cryptography
+numpy
+pytest
+# real models
+sentence-transformers
+# reading PDFs and scans (pdftotext and Tesseract are used instead when they are installed)
+pypdf
+rapidocr-onnxruntime

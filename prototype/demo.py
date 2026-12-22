@@ -1,0 +1,135 @@
+"""Live demo. Runs offline once the models are on the machine.
+
+  python3 demo.py --dataset ../dataset                                   # real models
+  python3 demo.py --dataset ../dataset --embedder hash --llm none        # no models: quotes only
+
+Then type a question, or a command:
+  /as amy.wong M-2025-014     work as this lawyer on this matter
+  /old <question>             the same, with superseded drafts included and marked
+  /move edward.tam dr         a lawyer changes team
+  /leave edward.tam           a lawyer leaves the firm
+  /revoke M-2025-014          the client withdraws the matter
+  /audit <first characters>   reconstruct an earlier request
+  /who   /log   /help   /quit
+"""
+import argparse
+import os
+import re
+import tempfile
+import time
+
+from legal_ai.app import App
+from legal_ai.llm import HOST, MODEL, ollama_generate
+from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
+from legal_ai.seed import DiskCache, load_core
+
+
+STOP = set("what which who whom when where how is are was were the a an of in on to for and or under does do did can has have it this that".split())
+
+
+def quote_only(question, hits, style=""):
+    """Stand-in when no LLM is running: quotes the sentence that covers most of the question, or nothing."""
+    want, best = {t for t in tok(question) if t not in STOP}, (0.45, None)
+    for i, h in enumerate(hits, 1):
+        text, start = h["parent"][len(h["label"]):], 0
+        for m in re.finditer(r"[.;](?=\s+[A-Z(\d])|[。；]|$", text):
+            if m.end() - start < 40 and m.end() < len(text):
+                continue                        # a clause heading stays with the sentence after it
+            s, start = text[start:m.end()].strip(), m.end()
+            cover = len(want & set(tok(s))) / max(len(want), 1) - len(s) / 20000
+            if len(s) > 24 and cover > best[0]:
+                best = (cover, {"text": s, "source": f"S{i}", "quote": s})
+    return {"claims": [best[1]] if best[1] else []}
+
+
+def build(a):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), "cache")
+    rer = None if a.reranker == "none" or a.embedder == "hash" else CrossEncoderReranker(a.reranker)
+    gen = quote_only if a.llm == "none" else lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)
+    app = App(a.run_dir or tempfile.mkdtemp(prefix="legal_ai_"), emb, gen, "quote-only" if a.llm == "none" else a.model, rer)
+    print("Loading the dataset ...")
+    scans = load_core(app, a.dataset)
+    if hasattr(emb, "save"):
+        emb.save()
+    print(f"Ready: {len(app.gate.team_of)} matters, {len(app.authority['chunks'])} law passages, scans: {scans}")
+    return app
+
+
+def show(r):
+    if not r["answer"]:
+        print("  " + r["message"])
+    for c in r["answer"] or []:
+        old = "  [OLD DRAFT, NOT CURRENT]" if c["superseded"] else ""
+        print(f"  {c['text']}{old}\n    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'})\n    quote:  \"{c['quote'][:200]}\"")
+    for d in r["dropped"]:
+        print(f"  removed by the citation check: {d['why']}")
+    for w in r["warnings"]:
+        print(f"  warning: {w}")
+    print(f"  audit: {r['audit_hash'][:12]}")
+
+
+def audit(app, h):
+    r = app.reconstruct(h)
+    st = r.get("state", {})
+    print(f"  {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['ts']))}  {r['user']} on {r['matter']}: {r['outcome']}")
+    print(f"  model {st.get('model')}, prompt {st.get('prompt')}, embedder {st.get('embedder')}, reranker {st.get('reranker')}, team {st.get('team')}")
+    print(f"  log unbroken: {r['chain_valid']}, matter erased later: {r['matter_revoked']}")
+    for s in r.get("sources", []):
+        print(f"    {'cited ' if s['chunk'] in r['cited'] else 'read  '}{s.get('name', s['chunk'])}  sha {s['sha'][:12]}  {s['check']}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dataset", required=True)
+    p.add_argument("--embedder", default="BAAI/bge-m3")
+    p.add_argument("--reranker", default="BAAI/bge-reranker-v2-m3")
+    p.add_argument("--llm", choices=["ollama", "none"], default="ollama")
+    p.add_argument("--model", default=MODEL)
+    p.add_argument("--host", default=HOST)
+    p.add_argument("--run-dir", help="where keys, encrypted matters and the audit log go (default: a new temporary folder)")
+    app = build(p.parse_args())
+    user, matter = "amy.wong", "M-2025-014"
+    while True:
+        try:
+            line = input(f"\n{user} @ {matter}> ").strip()
+        except EOFError:
+            break
+        cmd, _, rest = line.partition(" ")
+        args = rest.split()
+        try:
+            if not line:
+                continue
+            if cmd == "/quit":
+                break
+            elif cmd == "/as":
+                user, matter = args
+            elif cmd == "/move":
+                app.move_team(*args); print(f"  {args[0]} is now in {args[1]} and keeps no access to the old team's matters")
+            elif cmd == "/leave":
+                app.offboard(args[0]); print(f"  {args[0]} has no access")
+            elif cmd == "/revoke":
+                print(f"  {args[0]} erased in {app.revoke(args[0]):.4f} s")
+            elif cmd == "/audit":
+                audit(app, args[0])
+            elif cmd == "/who":
+                for u, d in app.gate.users.items():
+                    print(f"  {u:14} {d['team']:4} {', '.join(sorted(d['matters'])) or '-'}")
+            elif cmd == "/log":
+                for r in app.audit.records()[-15:]:
+                    print(f"  {r['hash'][:12]} {r['outcome']:15} {r['user']} {r['matter'] or ''}")
+                print(f"  log unbroken: {app.audit.verify()}")
+            elif cmd.startswith("/") and cmd != "/old":
+                print(__doc__)
+            else:
+                t = time.perf_counter()
+                show(app.ask(user, matter, rest if cmd == "/old" else line, include_superseded=cmd == "/old"))
+                print(f"  {time.perf_counter() - t:.1f} s")
+        except PermissionError as e:
+            print(f"  REFUSED: {e}")
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            print(f"  cannot do that: {e}")
+
+
+if __name__ == "__main__":
+    main()

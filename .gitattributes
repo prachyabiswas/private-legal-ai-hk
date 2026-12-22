@@ -1,0 +1,8 @@
+# keep every data file byte for byte
+*.csv -text
+*.txt -text
+*.jsonl -text
+*.json -text
+*.pdf binary
+*.png binary
+*.zip binary

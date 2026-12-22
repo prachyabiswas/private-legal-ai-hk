@@ -1,0 +1,5 @@
+﻿matter,team,approved_by,conflicts_with,note
+C-2021-008,ma,partner.ma,,"Risk notes use three short lines: Clause, Risk, Recommendation. Write ""the Buyer"" and ""the Sellers"", never the party names. Give the Traditional Chinese term in brackets at first use: warranty (保證), indemnity (彌償), completion (完成)."
+C-2023-017,ma,partner.ma,M-2025-033,State the liability cap before the claim period. End each risk note with one sentence on who should act next.
+C-2020-031,dr,partner.dr,,"Chronology entries start with the date, then the document, then the event. Mark facts taken from pleadings as ""pleaded""."
+C-2022-004,dr,partner.dr,,"Internal advice notes run: Issue, Short answer, Authorities, Next step. Use 申索人 for claimant and 答辯人 for respondent."

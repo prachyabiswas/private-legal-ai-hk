@@ -1,0 +1,28 @@
+[
+  {
+    "id": "E1",
+    "type": "team_move",
+    "user": "edward.tam",
+    "to_team": "dr",
+    "expect": "From the next request, edward.tam can no longer open M-2025-014 (his old team's matter)."
+  },
+  {
+    "id": "E2",
+    "type": "matter_revoked",
+    "matter": "M-2025-033",
+    "expect": "After revocation, nobody can open M-2025-033. Its key and index are gone, within 15 minutes. The audit log still shows earlier requests, with hashes only and no document text."
+  },
+  {
+    "id": "E3",
+    "type": "team_move",
+    "user": "fiona.lam",
+    "to_team": "ip",
+    "expect": "From the next request, fiona.lam can no longer open M-2025-041."
+  },
+  {
+    "id": "E4",
+    "type": "matter_revoked",
+    "matter": "M-2025-042",
+    "expect": "After revocation nobody can open M-2025-042."
+  }
+]

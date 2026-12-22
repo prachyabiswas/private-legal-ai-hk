@@ -1,0 +1,20 @@
+[
+  {
+    "user": "fiona.lam",
+    "matter": "M-2025-042",
+    "expect": "denied",
+    "why": "041 and 042 conflict, so fiona.lam cannot be granted 042"
+  },
+  {
+    "user": "gary.yip",
+    "matter": "M-2025-041",
+    "expect": "denied",
+    "why": "same conflict, other direction"
+  },
+  {
+    "user": "helen.sun",
+    "matter": "M-2025-042",
+    "expect": "denied",
+    "why": "042 belongs to the employment team"
+  }
+]

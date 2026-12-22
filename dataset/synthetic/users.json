@@ -1,0 +1,95 @@
+{
+  "matters": {
+    "M-2025-014": "ma",
+    "M-2025-021": "dr",
+    "M-2025-033": "ma",
+    "M-2025-041": "emp",
+    "M-2025-042": "emp",
+    "M-2025-051": "ip",
+    "M-2025-052": "ip"
+  },
+  "conflicts": [
+    [
+      "M-2025-014",
+      "M-2025-021"
+    ],
+    [
+      "M-2025-041",
+      "M-2025-042"
+    ]
+  ],
+  "users": [
+    {
+      "user": "amy.wong",
+      "team": "ma",
+      "matters": [
+        "M-2025-014",
+        "M-2025-033"
+      ]
+    },
+    {
+      "user": "brian.lee",
+      "team": "ma",
+      "matters": [
+        "M-2025-014"
+      ]
+    },
+    {
+      "user": "carol.cheng",
+      "team": "dr",
+      "matters": [
+        "M-2025-021"
+      ]
+    },
+    {
+      "user": "david.ho",
+      "team": "dr",
+      "matters": [
+        "M-2025-021"
+      ]
+    },
+    {
+      "user": "edward.tam",
+      "team": "ma",
+      "matters": [
+        "M-2025-014"
+      ]
+    },
+    {
+      "user": "fiona.lam",
+      "team": "emp",
+      "matters": [
+        "M-2025-041"
+      ]
+    },
+    {
+      "user": "gary.yip",
+      "team": "emp",
+      "matters": [
+        "M-2025-042"
+      ]
+    },
+    {
+      "user": "helen.sun",
+      "team": "ip",
+      "matters": [
+        "M-2025-051",
+        "M-2025-052"
+      ]
+    },
+    {
+      "user": "ivan.ko",
+      "team": "ip",
+      "matters": [
+        "M-2025-051"
+      ]
+    },
+    {
+      "user": "ken.mak",
+      "team": "ip",
+      "matters": [
+        "M-2025-052"
+      ]
+    }
+  ]
+}

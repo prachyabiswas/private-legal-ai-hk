@@ -7,6 +7,7 @@ Then type a question, or a command:
   /as amy.wong M-2025-014     work as this lawyer on this matter
   /old <question>             the same, with superseded drafts included and marked
   /move edward.tam dr         a lawyer changes team
+  /grant edward.tam M-2025-022   open a matter to a lawyer (refused across a conflict)
   /leave edward.tam           a lawyer leaves the firm
   /revoke M-2025-014          the client withdraws the matter
   /audit <first characters>   reconstruct an earlier request
@@ -106,6 +107,8 @@ def main():
                 user, matter = args
             elif cmd == "/move":
                 app.move_team(*args); print(f"  {args[0]} is now in {args[1]} and keeps no access to the old team's matters")
+            elif cmd == "/grant":
+                app.grant(*args); print(f"  {args[0]} may now open {args[1]}")
             elif cmd == "/leave":
                 app.offboard(args[0]); print(f"  {args[0]} has no access")
             elif cmd == "/revoke":

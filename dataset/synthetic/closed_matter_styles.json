@@ -1,10 +1,32 @@
 [
-  {"matter": "C-2021-008", "team": "ma", "approved_by": "partner.ma", "conflicts_with": [],
-   "note": "Risk notes use three short lines: Clause, Risk, Recommendation. Write \"the Buyer\" and \"the Sellers\", never the party names. Give the Traditional Chinese term in brackets at first use: warranty (保證), indemnity (彌償), completion (完成)."},
-  {"matter": "C-2023-017", "team": "ma", "approved_by": "partner.ma", "conflicts_with": ["M-2025-033"],
-   "note": "State the liability cap before the claim period. End each risk note with one sentence on who should act next."},
-  {"matter": "C-2020-031", "team": "dr", "approved_by": "partner.dr", "conflicts_with": [],
-   "note": "Chronology entries start with the date, then the document, then the event. Mark facts taken from pleadings as \"pleaded\"."},
-  {"matter": "C-2022-004", "team": "dr", "approved_by": "partner.dr", "conflicts_with": [],
-   "note": "Internal advice notes run: Issue, Short answer, Authorities, Next step. Use 申索人 for claimant and 答辯人 for respondent."}
+  {
+    "matter": "C-2021-008",
+    "team": "ma",
+    "approved_by": "partner.ma",
+    "conflicts_with": [],
+    "note": "Risk notes use three short lines: Clause, Risk, Recommendation. Write \"the Buyer\" and \"the Sellers\", never the party names. Give the Traditional Chinese term in brackets at first use: warranty (保證), indemnity (彌償), completion (完成)."
+  },
+  {
+    "matter": "C-2023-017",
+    "team": "ma",
+    "approved_by": "partner.ma",
+    "conflicts_with": [
+      "M-2025-033"
+    ],
+    "note": "State the liability cap before the claim period. End each risk note with one sentence on who should act next."
+  },
+  {
+    "matter": "C-2020-031",
+    "team": "dr",
+    "approved_by": "partner.dr",
+    "conflicts_with": [],
+    "note": "Chronology entries start with the date, then the document, then the event. Mark facts taken from pleadings as \"pleaded\"."
+  },
+  {
+    "matter": "C-2022-004",
+    "team": "dr",
+    "approved_by": "partner.dr",
+    "conflicts_with": [],
+    "note": "Internal advice notes run: Issue, Short answer, Authorities, Next step. Use 申索人 for claimant and 答辯人 for respondent."
+  }
 ]

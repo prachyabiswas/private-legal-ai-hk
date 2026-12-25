@@ -1,8 +1,10 @@
 cryptography
 numpy
 pytest
+# reads PDFs and sets invisible text aside
+pdfplumber
+# reads scans. It does not install on Python 3.13: use Tesseract with pytesseract there
+rapidocr-onnxruntime; python_version < "3.13"
+pytesseract
 # real models
 sentence-transformers
-# reading PDFs and scans (pdftotext and Tesseract are used instead when they are installed)
-pypdf
-rapidocr-onnxruntime

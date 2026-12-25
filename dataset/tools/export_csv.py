@@ -30,6 +30,7 @@ LAWS = {"26": ("Sale of Goods Ordinance", "貨品售賣條例"),
         "623": ("Contracts (Rights of Third Parties) Ordinance", "合約(第三者權利)條例")}
 ABOUT = {"M-2025-014": "Orion Meridian buys Jade Peak Logistics",
          "M-2025-021": "Silverline Freight v Jade Peak Logistics (arbitration)",
+         "M-2025-022": "Starlight Property v Golden Wharf (completion accounts)",
          "M-2025-033": "Crestwave buys Nanyuen Foods",
          "M-2025-041": "Lau v Lantern Bay Retail (dismissal)",
          "M-2025-042": "Executive contract and exit, Peak Harbour Fintech",
@@ -98,6 +99,13 @@ def people():
     return ("core", load(SYN / "users.json")), ("scale", load(SYN / "scale" / "scale_users.json"))
 
 
+def judgments():
+    for c in jsonl(SYN / "judgments.jsonl"):
+        for part in c["paragraphs"]:
+            yield {"citation": c["citation"], "name": c["name"], "court": c["court"], "date": c["date"], "paragraph": part["paragraph"],
+                   "language": part["lang"], "text": part["text"], "synthetic": str(c["synthetic"]).lower(), "source_file": c["file"]}
+
+
 def matters():
     for part, d in people():
         for m, team in d["matters"].items():
@@ -119,7 +127,12 @@ def events():
 
 def access_tests():
     for g in load(SYN / "grant_tests.json"):
-        yield {"user": g["user"], "matter": g["matter"], "expect": g["expect"], "why": g["why"]}
+        yield {"user": g["user"], "matter": g["matter"], "expect": g["expect"], "run_when": g.get("after_event") or "", "why": g["why"]}
+
+
+def derived_leaks():
+    for d in load(SYN / "derived_leaks.json"):
+        yield {"kind": d["kind"], "matters": " | ".join(d["matters"]), "amount": d["amount"], "forms": " | ".join(d["forms"])}
 
 
 def style_notes():
@@ -128,7 +141,7 @@ def style_notes():
                "conflicts_with": " | ".join(s["conflicts_with"]), "note": s["note"]}
 
 
-TABLES = [law_sections, contracts, matter_documents, questions, matters, lawyers, events, access_tests, style_notes]
+TABLES = [law_sections, judgments, contracts, matter_documents, questions, matters, lawyers, events, access_tests, derived_leaks, style_notes]
 
 
 def write():
@@ -141,7 +154,7 @@ def write():
             w.writerows(rows)
     with zipfile.ZipFile(ZIP, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in [*sorted(OUT.glob("*.csv")), ROOT / "README.md", ROOT / "LICENSES.md", ROOT / "NOTICE.md"]:
-            info = zipfile.ZipInfo(f"hk-legal-ai-dataset/{p.name}", (2026, 12, 23, 0, 0, 0))    # same input, same zip
+            info = zipfile.ZipInfo(f"hk-legal-ai-dataset/{p.name}", (2026, 12, 25, 0, 0, 0))    # same input, same zip
             info.compress_type, info.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
             z.writestr(info, p.read_bytes())
 

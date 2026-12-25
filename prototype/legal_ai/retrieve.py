@@ -10,6 +10,8 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
+from .ingest import CITE_RE, cite_key
+
 # "Cap. 71", "Cap 71", "第71章", but not "a cap 15% of the price"
 CAP_EXPLICIT_RE = re.compile(r"\b(?:Cap\.?|CAP\.?|cap\.)\s*(\d+[A-Za-z]{0,2})\b(?!\s*(?:%|per\s?cent))|第\s*(\d+[A-Z]{0,2})\s*章")
 ORDINANCE_NAME_TO_CAP = {
@@ -29,6 +31,12 @@ def detect_chapters(question):
     q = unicodedata.normalize("NFKC", question)
     caps = {(m.group(1) or m.group(2)).upper() for m in CAP_EXPLICIT_RE.finditer(q)}
     return caps | {cap for name, cap in ORDINANCE_NAME_TO_CAP.items() if name in q.lower()}
+
+
+def detect_authorities(question):
+    """Chapters and neutral citations named in the question, as keys of the law index."""
+    q = unicodedata.normalize("NFKC", question)
+    return detect_chapters(question) | {cite_key(m) for m in CITE_RE.finditer(q)}
 
 
 def tok(s):

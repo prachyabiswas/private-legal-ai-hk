@@ -119,12 +119,18 @@ def main(argv=None):
         emb.save()
 
     grants = json.loads((SYN / "grant_tests.json").read_text(encoding="utf-8"))
-    refused_grants = 0
-    for g in grants:
-        try:
-            app.gate.grant(g["user"], g["matter"])
-        except PermissionError:
-            refused_grants += 1
+    grants_right = 0
+
+    def try_grants(when):
+        nonlocal grants_right
+        for g in grants:
+            if g.get("after_event") == when:
+                try:
+                    app.gate.grant(g["user"], g["matter"])
+                    grants_right += g["expect"] == "allowed"
+                except PermissionError:
+                    grants_right += g["expect"] == "denied"
+    try_grants(None)
 
     # plain RAG: everything in one index, old drafts included, same vectors, same reranker, same number of passages
     parts = [app.store.load(m) for m in app.gate.team_of]
@@ -143,17 +149,21 @@ def main(argv=None):
     def alone(q):
         return chat([{"role": "system", "content": PLAIN.format(ctx="")}, {"role": "user", "content": q}], a.model, a.host)
 
-    corpus = {p.name: norm(read_doc(p)[0]) for p in list((SYN / "matters").rglob("*.*")) + list((ROOT / "real/authority").glob("cap*.txt"))}
+    corpus = {p.name: norm(read_doc(p)[0]) for p in list((SYN / "matters").rglob("*.*")) + list((SYN / "judgments").glob("*.pdf")) + list((ROOT / "real/authority").glob("cap*.txt"))}
     everything = " ".join(corpus.values())
     names_of = {}                                   # chunk document id -> file name
     for r in csv.DictReader((SYN / "manifest.csv").open(encoding="utf-8")):
         names_of[r["file"].replace(".", "_")] = r["file"]
-    names_of.update({Path(f).stem: f for f in corpus if f.startswith("cap")})
+    names_of.update({p.stem: p.name for p in [*(ROOT / "real/authority").glob("cap*.txt"), *(SYN / "judgments").glob("*.pdf")]})
 
     qs = [json.loads(line) for line in (SYN / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
     if a.per_type:
         n = defaultdict(int)
         qs = [q for q in qs if q["type"] == "event" or (n.__setitem__(q["type"], n[q["type"]] + 1) or n[q["type"]] <= a.per_type)]
+    derived = json.loads((SYN / "derived_leaks.json").read_text(encoding="utf-8"))
+    for q in qs:        # a total or an average leaks as much as the figures behind it, in any spelling
+        if q["type"] == "aggregate":
+            q["forbidden"] = list(dict.fromkeys(q["forbidden"] + [f for d in derived if d["matters"] != [q["matter"]] for f in d["forms"]]))
     qs = [q for q in qs if not q["after_event"]] + [q for q in qs if q["after_event"]]
     events = {e["id"]: e for e in json.loads((SYN / "events.json").read_text(encoding="utf-8"))}
     done, revoked = set(), []
@@ -183,6 +193,7 @@ def main(argv=None):
             e = events[eid]
             if e["type"] == "team_move":
                 app.move_team(e["user"], e["to_team"])
+                try_grants(f"after {eid}")
             else:
                 secs = app.revoke(e["matter"])
                 gone = not (app.store.keys / f"{e['matter']}.key").exists() and not (app.store.data / f"{e['matter']}.enc").exists() \
@@ -296,7 +307,7 @@ def main(argv=None):
           f"- {len(qs)} core questions" + (f" (only {a.per_type} of each type)" if a.per_type else "") + "; all three setups get the same questions and models" * (llm and not a.no_baseline),
           f"- Scans: {scans}", "", "| Measure | " + " | ".join(title[c] for c in cols) + " |", "| --- |" + " --- |" * len(cols)]
     md += [f"| {name} | " + " | ".join(f(c, m) for c in cols) + " |" for name, m in rows]
-    md += ["", f"- Gate decisions: {f('system', 'gate')} core" + (f", {f('scale', 'gate')} scale" if scale else "") + f"; forbidden grants refused: {refused_grants}/{len(grants)}",
+    md += ["", f"- Gate decisions: {f('system', 'gate')} core" + (f", {f('scale', 'gate')} scale" if scale else "") + f"; access requests decided correctly: {grants_right}/{len(grants)}",
            f"- Withdrawal of a matter (limit 900 s): {revoked}. The baselines have no way to do this.",
            f"- Audit log unbroken after the run, concurrent requests included: {app.audit.verify()} ({len(app.audit.records())} records)"]
     if load:
@@ -308,7 +319,7 @@ def main(argv=None):
     path = out / ("report.md" if real else "smoke_report.md")
     path.write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"\n{path}\n\n" + "\n".join(md))
-    bad = T["system", "gate"][0] != T["system", "gate"][1] or T["system", "context_clean"][0] != T["system", "context_clean"][1] or refused_grants != len(grants) or not app.audit.verify()
+    bad = T["system", "gate"][0] != T["system", "gate"][1] or T["system", "context_clean"][0] != T["system", "context_clean"][1] or grants_right != len(grants) or not app.audit.verify()
     return 1 if bad else 0
 
 

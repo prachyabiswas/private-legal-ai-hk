@@ -7,7 +7,7 @@ import numpy as np
 from .audit import Audit, sha
 from .crypto_store import MatterStore
 from .gate import Gate
-from .retrieve import CachedIndex, detect_chapters, search_cached
+from .retrieve import CachedIndex, detect_authorities, search_cached
 from .verify import verify
 
 PROMPT_VERSION = "v3"
@@ -103,11 +103,11 @@ class App:
             return self.reranker.rerank(question, hits, top) if self.reranker else hits
 
         hits = best(self._matter_index(matter, include_superseded), top_matter, 20)
-        law, named = self._law_index(), sorted(detect_chapters(question))
+        law, named = self._law_index(), sorted(detect_authorities(question))
         if not named:
             return hits + best(law[None], top_authority, 12)
-        # Only the chapters named in the question. A chapter we do not hold gives nothing, so the system refuses
-        # instead of answering from an unrelated ordinance. Several chapters take turns.
+        # Only the chapters and cases named in the question. One that we do not hold gives nothing, so the system
+        # refuses instead of answering from an unrelated ordinance or case. Several of them take turns.
         per_cap = [best(law[c], top_authority, 12) for c in named if c in law]
         return hits + [h for rank in zip(*(p + [None] * (top_authority - len(p)) for p in per_cap)) for h in rank if h][:max(top_authority, len(per_cap))]
 
@@ -147,7 +147,7 @@ class App:
             if not still_ok:
                 raise PermissionError(f"access of {user} to {matter} ended during the request; the answer was withheld")
         out = {"answer": kept or None, "audit_hash": rec["hash"], "hits": hits, "dropped": dropped,
-               "warnings": sorted({f"{h['doc']}: contains text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
+               "warnings": sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
         return out if kept else {**out, "message": NO_ANSWER}
 
     @staticmethod
@@ -160,6 +160,16 @@ class App:
                 "superseded": c["superseded"], "flagged": c["flagged"]}
 
     # ---- changes ------------------------------------------------------------------------------------------------
+    def grant(self, user, matter):
+        """Open a matter to a lawyer. Refused across a conflict, also with a matter from an earlier team."""
+        with self._lock:
+            try:
+                self.gate.grant(user, matter)
+            except PermissionError:
+                self.audit.append(user=user, matter=matter, outcome="grant_refused")
+                raise
+            self.audit.append(user=user, matter=matter, outcome="granted")
+
     def move_team(self, user, team):
         with self._lock:
             self.gate.move_team(user, team)

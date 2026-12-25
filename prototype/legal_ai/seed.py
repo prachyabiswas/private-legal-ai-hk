@@ -2,38 +2,91 @@
 import csv
 import hashlib
 import json
-import subprocess
+import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
-from .ingest import make_authority_chunks, make_chunks
+from .ingest import make_authority_chunks, make_chunks, make_judgment_chunks
 
 
-def read_doc(path):
-    """Text of a .txt, .pdf or image file, and how it was read. Needs no network."""
-    path, ext = Path(path), Path(path).suffix.lower()
-    if ext == ".txt":
-        return path.read_text(encoding="utf-8"), "text"
-    if ext == ".pdf":
-        try:
-            return subprocess.run(["pdftotext", str(path), "-"], capture_output=True, text=True, check=True).stdout, "pdftotext"
-        except (FileNotFoundError, subprocess.CalledProcessError):
-            from pypdf import PdfReader
-            return "\n".join(p.extract_text() or "" for p in PdfReader(str(path)).pages), "pypdf"
+class Read(NamedTuple):
+    text: str           # what a reader can see
+    how: str
+    hidden: str = ""    # what a reader cannot see: set aside, never sent to the model
+
+
+def _visible(ch):
+    """False for tiny or white type. Colour can be grey (one number), RGB (three) or CMYK (four)."""
+    if ch.get("object_type") != "char":
+        return True
+    color = ch.get("non_stroking_color")
+    color = color if isinstance(color, (tuple, list)) else (color,)
+    if any(not isinstance(c, (int, float)) for c in color):
+        color = ()
+    white = len(color) in (1, 3) and min(color) > 0.95 or len(color) == 4 and max(color) < 0.05
+    return ch["size"] > 2 and not white
+
+
+def _read_pdf(path):
+    """Quarantine for PDFs: visible text and invisible text apart. A page without any text is a scan and goes to OCR."""
+    import pdfplumber
+    text, hidden, how = [], [], {"pdf text"}
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
+            if not page.chars:
+                with tempfile.TemporaryDirectory() as tmp:
+                    page.to_image(resolution=200).original.save(f"{tmp}/page.png")
+                    seen, by = _ocr(f"{tmp}/page.png")
+                text.append(seen)
+                how = how - {"pdf text"} | {by}
+                continue
+            text.append(page.filter(_visible).extract_text())
+            hidden.append(page.filter(lambda ch: ch.get("object_type") == "char" and not _visible(ch)).extract_text())
+    return Read("\n".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()))
+
+
+def _open(path):
+    from PIL import Image
+    return Image.open(path)
+
+
+def _straighten(image):
+    """Remove specks and tilt. Tesseract returns nothing at all for a noisy page that leans by 2.5 degrees."""
+    from PIL import Image, ImageFilter
+    image = image.convert("L").filter(ImageFilter.MedianFilter(3))
+    small = np.asarray(image.resize((max(image.width // 4, 1), max(image.height // 4, 1))), dtype=np.float32)
+    ink = Image.fromarray(((small < small.mean() - 35) * 255).astype(np.uint8))
+
+    def contrast(angle):                    # lines of text and gaps between them stand out most when the page is level
+        rows = np.asarray(ink.rotate(angle), dtype=np.float32).sum(axis=1)
+        return float((np.diff(rows) ** 2).sum())
+    angle = max((a / 4 for a in range(-20, 21)), key=lambda a: (contrast(a), -abs(a)))
+    return image.rotate(angle, resample=Image.Resampling.BICUBIC, fillcolor=243) if angle else image
+
+
+def _ocr(path):
     try:
         from rapidocr_onnxruntime import RapidOCR
-        result, _ = RapidOCR()(str(path))
+        result, _ = RapidOCR()(np.asarray(_straighten(_open(path)).convert("RGB")))
         return "\n".join(line[1] for line in result or []), "rapidocr"
     except ImportError:
         pass
     try:
         import pytesseract
-        from PIL import Image
         langs = "+".join(x for x in ("eng", "chi_tra") if x in pytesseract.get_languages())
-        return pytesseract.image_to_string(Image.open(path), lang=langs or None), f"tesseract ({langs})"
+        return pytesseract.image_to_string(_straighten(_open(path)), lang=langs or None), f"tesseract ({langs})"
     except (ImportError, OSError):
         return "", "NOT READ: install rapidocr-onnxruntime, or Tesseract with pytesseract"
+
+
+def read_doc(path):
+    """A .txt, .pdf or image file as a Read. Needs no network."""
+    path = Path(path)
+    if path.suffix.lower() == ".txt":
+        return Read(path.read_text(encoding="utf-8"), "text")
+    return _read_pdf(path) if path.suffix.lower() == ".pdf" else Read(*_ocr(path))
 
 
 class DiskCache:
@@ -59,11 +112,14 @@ class DiskCache:
 
 
 def load_core(app, dataset, say=lambda *_: None):
-    """Law, the seven synthetic matters, house style, lawyers and conflicts. Returns the list of OCR results."""
+    """Law, judgments, the synthetic matters, house style, lawyers and conflicts. Returns what OCR and quarantine did."""
     root, syn = Path(dataset), Path(dataset) / "synthetic"
     for f in sorted((root / "real" / "authority").glob("cap*.txt")):
-        app.add_authority(make_authority_chunks(f.stem, read_doc(f)[0]))
+        app.add_authority(make_authority_chunks(f.stem, read_doc(f).text))
         say(f"  law: {f.stem}")
+    for f in sorted((syn / "judgments").glob("*.pdf")):
+        app.add_authority(make_judgment_chunks(f.stem, read_doc(f).text))
+        say(f"  case: {f.stem}")
     cfg = json.loads((syn / "users.json").read_text(encoding="utf-8"))
     rows = list(csv.DictReader((syn / "manifest.csv").open(encoding="utf-8")))
     scans = []
@@ -71,10 +127,10 @@ def load_core(app, dataset, say=lambda *_: None):
         chunks = []
         for r in (r for r in rows if r["matter"] == matter):
             p = syn / "matters" / matter / r["file"]
-            text, how = read_doc(p)
-            if p.suffix == ".png":
-                scans.append({"file": p.name, "read_with": how, "characters": len(text.strip())})
-            chunks += make_chunks(matter, p.name.replace(".", "_"), text, superseded=r["superseded"] == "true", doc_title=p.stem)
+            doc = read_doc(p)
+            if doc.how not in ("text", "pdf text") or doc.hidden:
+                scans.append({"file": p.name, "read_with": doc.how, "characters": len(doc.text.strip()), "invisible_characters_set_aside": len(doc.hidden)})
+            chunks += make_chunks(matter, p.name.replace(".", "_"), doc.text, superseded=r["superseded"] == "true", doc_title=p.stem, flagged=bool(doc.hidden))
         app.add_matter(matter, team, chunks)
         say(f"  matter: {matter}")
     for a, b in cfg["conflicts"]:
@@ -99,7 +155,7 @@ def load_scale(app, dataset, say=lambda *_: None):
         files.setdefault(r["matter"], []).append(r["cuad_file"])
     for matter, team in users["matters"].items():
         app.add_matter(matter, team, [c for f in files[matter] for c in make_chunks(
-            matter, Path(f).stem, read_doc(root / "real" / "cuad_contracts" / f)[0], doc_title=Path(f).stem)])
+            matter, Path(f).stem, read_doc(root / "real" / "cuad_contracts" / f).text, doc_title=Path(f).stem)])
         say(f"  scale matter: {matter}")
     for u in users["users"]:
         app.gate.add_user(u["user"], u["team"])

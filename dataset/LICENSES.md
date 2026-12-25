@@ -5,6 +5,7 @@
 | `real/authority/`, `csv/law_sections.csv` | Department of Justice, Hong Kong e-Legislation, via DATA.GOV.HK | Government copyright. Reuse is allowed under the DATA.GOV.HK terms below |
 | `real/cuad_contracts/`, `csv/contracts.csv` | Contract Understanding Atticus Dataset (CUAD) v1, The Atticus Project | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Credit is required |
 | `synthetic/`, the other CSV files, `tools/` | Prachya Biswas | No licence chosen yet. Ask before reusing |
+| `tools/fonts/` | Subset of Noto Sans CJK HK, Adobe | [SIL Open Font License 1.1](tools/fonts/OFL.txt) |
 
 ## Hong Kong legislation
 

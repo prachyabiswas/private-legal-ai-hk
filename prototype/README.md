@@ -40,8 +40,11 @@ Six requests at once need roughly 10 to 11 GB of memory for this 7B model. This 
 | A normal question | `What is the current indemnity cap?` |
 | An old draft, marked as old | `/old What indemnity cap did the draft dated 3 March 2025 have?` |
 | A lawyer who changes team in the middle of a session | `/as edward.tam M-2025-014`, ask, `/move edward.tam dr`, ask again |
+| An invented judgment, quoted by paragraph | `What does [2024] HKCFI 91182 say about a figure in an earlier draft?` |
 | A law that does not exist | `What does Cap. 9999 say about phantom waivers?` |
+| The same lawyer asking for a matter that conflicts with his old one | `/grant edward.tam M-2025-021` |
 | A client who withdraws a matter | note an audit code, `/revoke M-2025-014`, ask again |
+| A hostile bundle | `/as cheryl.fong M-2025-022`, `What is the binding liability cap under Clause 9.1?` |
 | The audit of a request made before the withdrawal | `/audit <code>` |
 
 Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`.
@@ -51,10 +54,10 @@ Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`.
 | | What the code does | Where |
 | --- | --- | --- |
 | R1 house style | A fixed template per team, plus style notes learned from closed matters. A partner approves each note, and amounts are refused. Notes are used only inside their team and never across a conflict | `App.add_style` |
-| R2 withdrawal | Each matter, and the style learned from it, has its own key. Erasing removes access, key, data and the copy in memory. Access is checked before and after each answer, so an answer still being written when access ends is withheld | `App.revoke`, `App.ask` |
+| R2 withdrawal | Each matter, and the style learned from it, has its own key. Erasing removes access, key, data and the copy in memory. Access is checked before and after each answer, so an answer still being written when access ends is withheld. The gate remembers every matter a lawyer has opened, so a change of team cannot lead to the opposing side | `App.revoke`, `App.ask`, `gate.py` |
 | R3 offline | Everything talks to 127.0.0.1 only | `llm.py` |
 | R4 proof | The quote must be word for word in the source. Cases, chapters, sections and amounts named in a claim must be in the sources too. The log is hash-chained and holds no client text or file names | `verify.py`, `audit.py` |
-| R5 hostile files | Document text cannot leave its source block. Instructions in documents raise a warning. Dates come from the text and not the file. Old drafts are left out unless asked for, and then marked | `ingest.py`, `llm.py` |
+| R5 hostile files | White and tiny type in a PDF is set aside, and scans are straightened before OCR. Document text cannot leave its source block. Instructions in documents raise a warning. Dates come from the text and not the file. Old drafts are left out unless asked for, and then marked | `seed.py`, `ingest.py`, `llm.py` |
 
 ## Limits
 
@@ -62,5 +65,6 @@ Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`.
 - An answer in memory when a matter is withdrawn is withheld, but the text stays in that request until the model stops (10 minutes at most, the request timeout).
 - Someone who holds the log could guess the text behind the hash of a short passage. In production, use a keyed hash with the key kept elsewhere.
 - Users, teams and conflicts live in memory. A real system needs them in a database, with sign-in, and with the keys on a separate device.
+- Text hidden in other ways, such as behind a picture or outside the page, is not detected. It would still be treated as data and never as an instruction.
 - Whether the style notes improve the writing has not been measured.
 - The Employment and IP teams are there to test conflicts inside one team.

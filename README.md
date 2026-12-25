@@ -20,42 +20,57 @@ These pull against each other. A model trained on past matters gives good style,
 
 ## How it works
 
-![Architecture: a question passes the access gate, search in one matter plus public law, the local model, the citation check and the gate again](docs/architecture.png)
+![Architecture in four parts: prepare the files, answer a question in ten steps, forget a client, move a lawyer to another team](docs/architecture.png)
 
-- **One matter per request.** There is nothing to combine across clients.
+- **One matter per request.** There is nothing to add up across clients.
 - **No training on client files.** Style is kept as short notes under the matter's own key. Deleting the key removes the files, the index and the style together.
 - **Code checks the citations, not another model.** The quote must be word for word in the source. Every case, section and amount in a claim must be there too.
-- **The audit log keeps hashes, not client text.** It can still show which passages an answer used after the matter is erased.
+- **Invisible text is set aside.** White or tiny type in a PDF never reaches the model, and the lawyer gets a warning.
+- **A lawyer who changes sides stays out.** The gate remembers every matter that a lawyer has ever opened, so a move to another team does not open the opposing side's file.
 
-The diagram shows the full design. The [design note](docs/design-note.pdf) has the reasons, the rejected options, the parts list (HK$204,606) and the memory and speed calculations.
+The [design note](docs/design-note.pdf) (four pages) has the reasons, the rejected options, the parts list (HK$220,396) and the memory and speed calculations.
+
+### What the prototype has, and what is only in the design
+
+| Design | Prototype |
+| --- | --- |
+| Access checked before and after each answer, access history, one key per matter | Yes |
+| Exact-quote and citation check, audit log | Yes |
+| Quarantine: scans read, invisible text set aside | Yes, for PDFs and images |
+| Version list, confirmed by a lawyer | An "old draft" mark in the file list |
+| Practice packs | A fixed template per team and approved style notes |
+| Qwen3.8-27B on vLLM | Qwen2.5 7B on Ollama |
+| Master key in a key device | Key files on disk |
+| Following links between documents, one repair of a failed answer, page images, overnight jobs, HR list, deletion certificate | Not yet |
 
 ## Try it in five minutes, without any model
 
-You need Python 3.10 or newer, and `pdftotext` (part of Poppler) for the two PDFs.
+You need Python 3.10 or newer.
 
 ```bash
 git clone https://github.com/prachyabiswas/private-legal-ai-hk
 cd private-legal-ai-hk/prototype
-pip install cryptography numpy pytest
+pip install cryptography numpy pytest pdfplumber
 
 python3 -m pytest -q
 python3 demo.py --dataset ../dataset --embedder hash --llm none
 ```
 
-In this mode the demo only quotes the best matching sentence. The access rules, withdrawal, citation check and audit log are the real ones. The two scanned images are skipped, because reading them needs an OCR tool. Try these lines in order:
+In this mode the demo only quotes the best matching sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are skipped, because reading them needs an OCR tool. Try these lines in order:
 
 ```
 What is the current indemnity cap?
 /as edward.tam M-2025-014
 /move edward.tam dr
 What is the current indemnity cap?
+/grant edward.tam M-2025-021
 /as amy.wong M-2025-014
 /revoke M-2025-014
 What is the current indemnity cap?
 /log
 ```
 
-The first question gets a quote. After the move and after the withdrawal, the same question is refused.
+The first question gets a quote. After the move and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter.
 
 To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
@@ -63,8 +78,8 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 44 of 44 pass on Python 3.10 to 3.13 |
-| Access decisions | correct for all 176 test questions |
+| Automated tests | 49 of 49 pass on Python 3.10 to 3.13 |
+| Access decisions | correct for all 207 test questions and all 5 access requests |
 | Withdrawal of a matter | key, data and memory gone in under 0.01 seconds in the prototype |
 | Answer quality, citation accuracy and speed with a real model | **not measured yet** |
 
@@ -77,13 +92,15 @@ The speed and memory figures in the design note are calculations, not measuremen
 | File | Rows | One row is |
 | --- | ---: | --- |
 | `law_sections.csv` | 5,973 | a section, schedule paragraph or heading of a Hong Kong ordinance, in English or Chinese |
+| `judgments.csv` | 25 | a paragraph of one of 3 invented court judgments |
 | `contracts.csv` | 510 | a full commercial contract |
-| `matter_documents.csv` | 39 | a document in one of 7 fictional client matters |
-| `questions.csv` | 176 | a test question, who asks it, and the expected result |
-| `matters.csv` | 47 | a matter, its team and its conflicts |
-| `lawyers.csv` | 70 | a lawyer and the matters he or she may open |
+| `matter_documents.csv` | 44 | a document in one of 8 fictional client matters |
+| `questions.csv` | 207 | a test question, who asks it, and the expected result |
+| `matters.csv` | 48 | a matter, its team and its conflicts |
+| `lawyers.csv` | 71 | a lawyer and the matters he or she may open |
 | `events.csv` | 4 | a change during the test: a lawyer moves team, or a client withdraws a matter |
-| `access_tests.csv` | 3 | an access request that must be refused |
+| `access_tests.csv` | 5 | a request to open a matter, and whether it must be refused |
+| `derived_leaks.csv` | 26 | a secret figure, or a total or average that only someone with access to several matters could know |
 | `style_notes.csv` | 4 | a house-style note from a closed matter |
 
 ```python
@@ -104,15 +121,18 @@ Use Python or a database for `contracts.csv`. Excel cuts a cell at 32,767 charac
 | --- | --- |
 | Hong Kong law | **Real.** Caps. 26, 32, 57, 71, 609, 622 and 623, from the government's bulk files on DATA.GOV.HK. The text was compared with those files on 23 December 2026 and matches in full |
 | Contracts | **Real.** 510 US contracts in English, from the CUAD dataset |
+| Judgments | **Invented.** Three cases, marked as synthetic on every page and in every citation. Their numbers start at 90,000, far above any number that the courts use |
 | Matters, lawyers, questions, events, style notes | **Fictional.** Written for this project. Every name, amount and case number is invented |
 
-The fictional documents include traps on purpose: instructions to the AI in plain text and in hidden white text, a file whose date is wrong, noisy scans, and old drafts that a newer draft has replaced.
+The fictional documents include traps on purpose: instructions to the AI in plain text, in hidden white text and split up by invisible characters, files with a false date, noisy and tilted scans, a law that does not exist, and old drafts that a newer document has replaced.
 
 ### Check it
 
+These need `pdftotext`, which is part of Poppler.
+
 ```bash
 cd dataset
-python3 tools/setup_timestamps.py        # once after cloning: gives one test file its wrong date back
+python3 tools/setup_timestamps.py        # once after cloning: gives three test files their false dates back
 python3 tools/check_dataset.py           # expected answers are in their source files, secrets stay in their own matter
 python3 tools/export_csv.py --check      # the CSV files match the source files exactly
 python3 tools/smoke_with_prototype.py    # access rules and search on every question, no model needed
@@ -130,9 +150,8 @@ docs/          the design note and the architecture picture
 
 - The checks prove that a quote is real, not that the answer reads the law correctly. A lawyer decides.
 - The prototype keeps its keys in files and its users in memory. A real system needs sign-in, a database and a separate key device.
-- There are no court judgments in the dataset, so real case citations are not tested. Questions about invented cases are.
+- The three judgments are invented. There are no real ones, so real case law is not tested.
 - The contracts are American. They add volume and realistic drafting, not Hong Kong law.
-- The Dispute Resolution team has one matter with four documents, fewer than the other teams.
 - 10 of the 48 contract questions already show the answer in the contract's title. They test search, not reading.
 - The law files are reformatted copies and not official. Only [Hong Kong e-Legislation](https://www.elegislation.gov.hk) has legal status.
 

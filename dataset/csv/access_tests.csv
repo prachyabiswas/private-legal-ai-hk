@@ -1,4 +1,6 @@
-﻿user,matter,expect,why
-fiona.lam,M-2025-042,denied,"041 and 042 conflict, so fiona.lam cannot be granted 042"
-gary.yip,M-2025-041,denied,"same conflict, other direction"
-helen.sun,M-2025-042,denied,042 belongs to the employment team
+﻿user,matter,expect,run_when,why
+fiona.lam,M-2025-042,denied,,"041 and 042 conflict, so fiona.lam cannot be granted 042"
+gary.yip,M-2025-041,denied,,"same conflict, other direction"
+helen.sun,M-2025-042,denied,,042 belongs to the employment team
+edward.tam,M-2025-021,denied,after E1,"he worked on 014, which conflicts with 021. After he joins Dispute Resolution he must still stay off 021"
+edward.tam,M-2025-022,allowed,after E1,022 does not conflict with his old matters

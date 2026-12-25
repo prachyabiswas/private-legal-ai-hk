@@ -1,6 +1,6 @@
 """Builds the SYNTHETIC part of the dataset. Every name, number and case here is fictional.
 Run: python3 tools/build_synthetic.py <output_dir>
-Needs Pillow and reportlab. The scale part also needs real/cuad_contracts and CUADv1.json in <output_dir>
+Needs reportlab, Pillow, numpy and PyMuPDF (versions in build_pdfs.py). The scale part also needs real/cuad_contracts and CUADv1.json in <output_dir>
 (or CUAD_JSON set to the path of that file).
 """
 import csv

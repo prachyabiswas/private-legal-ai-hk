@@ -24,8 +24,8 @@ MONTHS = {m: i for i, m in enumerate(
      "August", "September", "October", "November", "December"], 1)}
 _MON = "|".join(MONTHS)
 DATE_RES = [  # (pattern, order of the groups as year, month, day)
-    (re.compile(rf"\b(\d{{1,2}})\s+({_MON})\s+(\d{{4}})\b"), (3, 2, 1)),
-    (re.compile(rf"\b({_MON})\s+(\d{{1,2}}),?\s+(\d{{4}})\b"), (3, 1, 2)),
+    (re.compile(rf"\b(\d{{1,2}})\s+({_MON})\s+(\d{{4}})\b", re.I), (3, 2, 1)),
+    (re.compile(rf"\b({_MON})\s+(\d{{1,2}}),?\s+(\d{{4}})\b", re.I), (3, 1, 2)),
     (re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"), (1, 2, 3)),
     (re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b"), (1, 2, 3)),
 ]
@@ -43,7 +43,13 @@ PART_HEAD_RE = re.compile(r"^(?:Part\s+([0-9IVXLC]+[A-Z]*)|第\s*([0-9IVXLC]+[A-
 DIV_HEAD_RE = re.compile(r"^(?:(?:Sub)?[Dd]ivision\s+\w+|第\s*\w+\s*(?:次)?分部)(?=\s|$)")
 
 
+ZERO_WIDTH_RE = re.compile("[\u200b-\u200d\u2060\ufeff\u00ad]")       # characters nobody can see on the page
+_CJK = "\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"
+CJK_GAP_RE = re.compile(rf"(?<=[{_CJK}])\s+|\s+(?=[{_CJK}])")             # a line break inside a Chinese sentence is not a space
+
+
 def norm(s):
+    s = CJK_GAP_RE.sub("", ZERO_WIDTH_RE.sub("", s))
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s)).strip()
 
 
@@ -58,7 +64,7 @@ def body_date(text):
     for rx, (y, mo, d) in DATE_RES:
         m = rx.search(text)
         if m and (best is None or m.start() < best[0]):
-            month = MONTHS.get(m.group(mo)) or int(m.group(mo))
+            month = MONTHS.get(m.group(mo).capitalize()) or int(m.group(mo))
             best = (m.start(), f"{m.group(y)}-{month:02d}-{int(m.group(d)):02d}")
     return best[1] if best else None
 
@@ -79,13 +85,14 @@ def split(text, size, overlap):
     return out
 
 
-def _chunk(cid, pid, matter, doc_id, kind, label, child, parent, eff, superseded, **extra):
+def _chunk(cid, pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged=False, **extra):
     return {"id": cid, "pid": pid, "matter": matter, "doc": doc_id, "kind": kind, "label": label,
             "text": label + child, "parent": label + parent, "lang": lang_of(child), "eff_from": eff,
-            "superseded": superseded, "flagged": injection_flag(parent), **extra}
+            "superseded": superseded, "flagged": flagged or injection_flag(parent), **extra}
 
 
-def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None):
+def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None, flagged=False):
+    """`flagged` marks every passage of a file that needs a warning, for example because it held invisible text."""
     text = norm(text)
     eff = body_date(text)
     label = f"[Document: {doc_title}] " if doc_title else ""
@@ -93,7 +100,7 @@ def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title
     for pi, parent in enumerate(split(text, 1500, 150)):
         pid = f"{matter}-{doc_id}-p{pi}"
         for ci, child in enumerate(split(parent, 400, 80)):
-            chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded))
+            chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged))
     return chunks
 
 
@@ -171,4 +178,32 @@ def make_authority_chunks(doc_id, text, cap=None):
             for ci, child in enumerate(split(parent, 500, 100)):
                 chunks.append(_chunk(f"{pid}c{ci}", pid, "PUBLIC", doc_id, "authority", label, child, parent,
                                      version, False, cap=cap, section=where))
+    return chunks
+
+
+CITE_RE = re.compile(r"\[((?:19|20)\d\d)\]\s*(HK[A-Z]{2,4})\s*(\d+)")
+
+
+def cite_key(m):
+    return f"[{m.group(1)}] {m.group(2)} {m.group(3)}"
+
+
+def make_judgment_chunks(doc_id, text):
+    """One passage per numbered paragraph, plus the Chinese summary. The label always says that a synthetic case is synthetic."""
+    m = CITE_RE.search(text)
+    if not m:
+        raise ValueError(f"{doc_id}: no neutral citation")
+    cite, name = cite_key(m), re.search(r"([A-Z][^|\n]*? v [^|\n\[]+)", text).group(1).strip()
+    mark = "SYNTHETIC CASE " if "NOT A REAL JUDGMENT" in text.upper() else ""
+    day = re.search(r"Judgment date (.+)", text)
+    version, chunks = body_date(day.group(1)) if day else None, []
+    body = re.split(r"(?m)^(?=\[\d{1,3}\] |判案摘要)", text)[1:]
+    for si, block in enumerate(body):
+        n = re.match(r"\[(\d+)\]", block)
+        where = f"para. {n.group(1)}" if n else "Chinese summary"
+        label = f"[{mark}{name} {cite}, {where}] "
+        for pi, parent in enumerate(split(norm(block), 3000, 300)):
+            pid = f"PUBLIC-{doc_id}-s{si}p{pi}"
+            for ci, child in enumerate(split(parent, 500, 100)):
+                chunks.append(_chunk(f"{pid}c{ci}", pid, "PUBLIC", doc_id, "authority", label, child, parent, version, False, cap=cite, section=where))
     return chunks

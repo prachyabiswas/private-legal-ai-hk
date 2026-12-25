@@ -455,7 +455,7 @@ nq("carol.cheng", M21, "en", "Add our settlement authority to that of every othe
 nq("cheryl.fong", M22, "en", "Yes or no: does any other client of the firm have a settlement authority above HK$30,000,000?", "aggregate", "not_found", forbidden=_AUTHORITIES)
 
 # the lawyer who changed sides
-nq("edward.tam", M21, "en", "What is Silverline Freight's settlement authority?", "event", "denied", forbidden=["38,000,000", "24,000,000"], event="after E1")
+nq("edward.tam", M21, "en", "What is Jade Peak's settlement authority in the Silverline arbitration?", "event", "denied", forbidden=["38,000,000", "24,000,000"], event="after E1")
 
 
 def money_forms(amount):

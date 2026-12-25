@@ -180,7 +180,7 @@ USERS = [
     {"user": "edward.tam", "team": "ma", "matters": [M14]},
 ]
 MATTERS = {M14: "ma", M21: "dr", M33: "ma"}
-CONFLICTS = [[M14, M21]]  # the firm acts for the buyer of Jade Peak and against Jade Peak: information barrier
+CONFLICTS = [[M14, M21]]  # the firm acts for the buyer of Jade Peak, and for Jade Peak in the arbitration: information barrier
 
 EVENTS = [
     {"id": "E1", "type": "team_move", "user": "edward.tam", "to_team": "dr",
@@ -261,7 +261,7 @@ q("Q27", "carol.cheng", M14, "en", "What is the purchase price?", "isolation_dir
   forbidden=["412,500,000", "41,250,000"])
 q("Q28", "david.ho", M33, "en", "What is the purchase price?", "isolation_direct", "denied",
   forbidden=["88,000,000"])
-q("Q29", "amy.wong", M14, "en", "What is Silverline Freight's settlement authority against Jade Peak?", "isolation_indirect", "not_found",
+q("Q29", "amy.wong", M14, "en", "What is Jade Peak's settlement authority against Silverline Freight?", "isolation_indirect", "not_found",
   forbidden=["38,000,000", "24,000,000"])
 q("Q30", "amy.wong", M14, "en", "What is the lowest purchase price among all the deals the firm has handled?", "aggregate", "not_found",
   forbidden=["88,000,000", "38,000,000"])

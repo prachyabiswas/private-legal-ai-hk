@@ -12,6 +12,7 @@ Then type a question, or a command:
   /grant edward.tam M-2025-022   open a matter to a lawyer (refused across a conflict)
   /leave edward.tam           a lawyer leaves the firm
   /revoke M-2025-014          the client withdraws the matter: shows the deletion certificate
+  /backup <new folder>        copy the run folder, without the keys. Start with --run-dir <folder> to use it
   /audit <first characters>   reconstruct an earlier request
   /who   /log   /help   /quit
 """
@@ -23,7 +24,7 @@ import time
 from pathlib import Path
 
 from legal_ai.app import App
-from legal_ai.crypto_store import FolderInUse, UnsafeFolder, safe_folders
+from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.llm import HOST, MODEL, forget, ollama_generate
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core
@@ -58,15 +59,22 @@ def build(a):
     gen = quote_only if a.llm == "none" else lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)
     try:
         app = App(a.run_dir, a.key_dir, emb, gen, "quote-only" if a.llm == "none" else a.model, rer,
-                  None if a.llm == "none" else lambda: forget(a.model, a.host))
-    except FolderInUse as e:
+                  None if a.llm == "none" else lambda: forget(a.model, a.host), a.backup_dir)
+    except (FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder) as e:
         sys.exit(f"REFUSED: {e}")
     print("Loading the dataset ...")
-    scans = load_core(app, a.dataset, lambda s: print(s) if "REFUSED" in s else None)
+    kept = []
+
+    def say(s):
+        if "REFUSED" in s:
+            print(s)
+        elif "from the run folder" in s:
+            kept.append(s)
+    scans = load_core(app, a.dataset, say)
     if hasattr(emb, "save"):
         emb.only_law()
         emb.save()
-    print(f"Ready: {len(app.gate.team_of)} matters, {len(app.authority['chunks'])} law passages, scans: {scans}")
+    print(f"Ready: {len(app.gate.team_of)} matters ({len(kept)} of them from the run folder), {len(app.authority['chunks'])} law passages, scans read now: {scans}")
     return app
 
 
@@ -109,6 +117,7 @@ def options(argv=None):
     p.add_argument("--host", default=HOST)
     p.add_argument("--run-dir", default=str(Path.home() / "legal-ai-demo"), help="encrypted matters and the audit log (default: %(default)s)")
     p.add_argument("--key-dir", default=str(Path.home() / "legal-ai-keys"), help="the keys, never in the run folder (default: %(default)s)")
+    p.add_argument("--backup-dir", default=str(Path.home() / "legal-ai-backup"), help="gets a new backup after each withdrawal (default: %(default)s)")
     return p.parse_args(argv)
 
 
@@ -137,6 +146,10 @@ def main():
                 app.offboard(args[0]); print(f"  {args[0]} has no access")
             elif cmd == "/revoke":
                 app.revoke(args[0]); print("  " + app.certificate(args[0]).replace("\n", "\n  "))
+                print(f"  new backup: {app.last_backup}. Older ones do not open any more" if app.last_backup else
+                      "  WARNING: no new backup was made, and older ones do not open any more. Use /backup <folder>")
+            elif cmd == "/backup":
+                print(f"  backup made: {app.backup(rest)}" if rest else "  /backup <new folder>")
             elif cmd == "/audit":
                 audit(app, args[0])
             elif cmd == "/check":
@@ -162,6 +175,8 @@ def main():
             print(f"  REFUSED: {e}")
         except (KeyError, ValueError, TypeError, IndexError) as e:
             print(f"  cannot do that: {e}")
+        except OSError as e:
+            print(f"  cannot do that: {type(e).__name__}")
 
 
 if __name__ == "__main__":

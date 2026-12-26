@@ -67,7 +67,8 @@ def certificate(matter, line, r):
              f"Finished:    {day(r['finished'])}",
              f"Time taken:  {r['seconds']:.2f} seconds" + (". The program had stopped, and the withdrawal was finished at the next start" if r["stopped"] else ""), "",
              "Deleted:",
-             "- the key of this matter",
+             f"- its key, and the master key that locked it. A new master key now locks the keys of {many(r['others'], 'other matter')}.",
+             "  Backups from before this time cannot be opened any more",
              f"- its encrypted files: {many(line['papers'], 'paper')} in {many(line['passages'], 'passage')}, and {many(line['style_notes'], 'style note')} learned from it",
              f"- its search index and its vectors, in memory and in the cache; {server}", "",
              f"Search afterwards: {many(r['looked'], 'file')} in the run folder, the key folder and the cache, and the open files of {many(r['others'], 'other matter')}."

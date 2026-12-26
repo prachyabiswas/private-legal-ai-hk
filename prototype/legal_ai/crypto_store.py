@@ -1,8 +1,14 @@
-"""Per-matter encrypted store and the key folder. One key per matter; deleting the key is the erasure (R2)."""
+"""Per-matter encrypted store and the key folder (R2).
+
+Each matter has its own key. All those keys are in one file of the run folder, locked with the master key, which is only in the
+key folder. A withdrawal makes a new master key, locks the other keys with it and destroys the old one, so a copy of the run
+folder from before the withdrawal opens nothing any more."""
 import base64
 import hashlib
 import json
 import os
+import secrets
+import shutil
 import time
 from pathlib import Path
 
@@ -39,9 +45,13 @@ def safe_folder(path, what, instead):
 def safe_folders(run, keys):
     """Both folders, or an error. A copy of the run folder must never hold the keys."""
     run, keys = safe_folder(run, "run folder", "legal-ai-demo"), safe_folder(keys, "key folder", "legal-ai-keys")
-    if _inside(keys, run) or _inside(run, keys):
+    if not apart(run, keys):
         raise UnsafeFolder(f"the run folder and the key folder must be apart, such as {Path.home() / 'legal-ai-demo'} and {Path.home() / 'legal-ai-keys'}")
     return run, keys
+
+
+def apart(a, b):
+    return not _inside(a, b) and not _inside(b, a)
 
 
 def write_whole(path, data):
@@ -62,6 +72,14 @@ def write_whole(path, data):
 
 
 class FolderInUse(RuntimeError):
+    pass
+
+
+class OldBackup(RuntimeError):
+    pass
+
+
+class UnfinishedElsewhere(RuntimeError):
     pass
 
 
@@ -93,34 +111,80 @@ class KeyFolder:
     def save(self, state):
         write_whole(self.file, json.dumps(state, ensure_ascii=False, indent=1).encode())
 
+    def masters(self):
+        """{file: Fernet}. There is one, or two if a withdrawal was cut off."""
+        out = {}
+        for p in sorted(self.folder.glob("master-*.key")):
+            try:
+                out[p] = Fernet(p.read_bytes())
+            except ValueError:                  # it was being destroyed
+                pass
+        return out
+
+    def new_master(self):
+        path = self.folder / f"master-{secrets.token_hex(6)}.key"
+        write_whole(path, Fernet.generate_key())
+        return path
+
+    def destroy_masters(self, but):
+        for p in [p for p in self.folder.glob("master-*.key") if p != but]:
+            with p.open("r+b") as f:            # best effort; SSD wear-levelling is why keys belong on their own device
+                f.write(b"\0" * p.stat().st_size)
+                f.flush()
+                os.fsync(f.fileno())
+            p.unlink()
+        for p in self.folder.glob("*.part"):
+            p.unlink()
+
 
 class MatterStore:
     """Keeps no decrypted copy. The only plaintext in memory is the search index in App, dropped on erasure."""
 
-    def __init__(self, root, keys):
-        self.data, self.keys = Path(root) / "data", Path(keys)      # in production the keys are on a separate device or HSM
+    def __init__(self, root, key_folder):
+        self.root, self.data, self.ring, self.key_folder = Path(root), Path(root) / "data", Path(root) / "matter-keys.enc", key_folder
+        masters = key_folder.masters()
+        if self.ring.exists():
+            self.master = next((p for p, f in masters.items() if self._opens(f)), None)
+            if not self.master:
+                raise OldBackup(f"nothing in {self.root} can be opened. It is from before the last withdrawal, or it belongs to another key folder. "
+                                "Use the backup that was made after that withdrawal, or a new folder")
+        else:
+            self.master = next(iter(masters), None) or key_folder.new_master()
         self.data.mkdir(parents=True, exist_ok=True)
-        self.keys.mkdir(parents=True, exist_ok=True)
+
+    def _opens(self, master):
+        try:
+            return bool(master.decrypt(self.ring.read_bytes()))
+        except InvalidToken:
+            return False
+
+    def _keys(self):
+        """The key of each matter. Read again each time, so nothing stays in memory after a withdrawal."""
+        return json.loads(Fernet(self.master.read_bytes()).decrypt(self.ring.read_bytes())) if self.ring.exists() else {}
+
+    def _lock_keys(self, keys, master):
+        write_whole(self.ring, Fernet(master.read_bytes()).encrypt(json.dumps(keys).encode()))
+        self.master = master
 
     def _fernet(self, matter):
-        kp = self.keys / f"{matter}.key"
-        if not kp.exists():
+        key = self._keys().get(matter)
+        if not key:
             raise KeyError(f"key for {matter} does not exist (erased or never created)")
-        return Fernet(kp.read_bytes())
+        return Fernet(key)
 
     def matters(self):
         """Every matter that has a key."""
-        return {p.stem for p in self.keys.glob("*.key")}
+        return set(self._keys())
 
     def key_of(self, matter):
         """The key itself, so that the search after a withdrawal can look for it. Empty if it is gone."""
-        kp = self.keys / f"{matter}.key"
-        return kp.read_bytes() if kp.exists() else b""
+        return self._keys().get(matter, "").encode()
 
     def create(self, matter):
         """A matter that is loaded again keeps its key, so a stop between the key and the files loses nothing."""
-        if matter not in self.matters():
-            write_whole(self.keys / f"{matter}.key", Fernet.generate_key())
+        keys = self._keys()
+        if matter not in keys:
+            self._lock_keys({**keys, matter: Fernet.generate_key().decode()}, self.master)
 
     def _file(self, matter, part):
         return self.data / f"{matter}{part and '.' + part}.enc"
@@ -150,12 +214,25 @@ class MatterStore:
         return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
 
     def erase(self, matter):
-        """Crypto-shred: the key first (that alone makes every backup copy unreadable), then the data."""
-        t0 = time.perf_counter()
-        kp = self.keys / f"{matter}.key"
-        if kp.exists():
-            kp.write_bytes(b"\0" * kp.stat().st_size)  # best effort; SSD wear-levelling is why keys belong off-box
-            kp.unlink()
-        for p in [*self.data.glob(f"{matter}.*"), *self.keys.glob("*.part")]:
+        """Crypto-shred: the keys first (that alone makes every older backup unreadable), then the data. At each moment there is
+        a master key that opens the keys of the other matters, and running it again after a stop is safe."""
+        others = {m: k for m, k in self._keys().items() if m != matter}
+        self._lock_keys(others, self.key_folder.new_master())
+        self.key_folder.destroy_masters(but=self.master)
+        for p in [*self.data.glob(f"{matter}.*"), *self.root.glob("*.part"), *self.data.glob("*.part")]:
             p.unlink()
-        return time.perf_counter() - t0
+
+    def copy_to(self, folder):
+        """Copies the locked keys, the matters, the log and the certificates, and opens each matter from the copy."""
+        files = [self.ring, *self.data.glob("*.enc"), *self.root.glob("audit.jsonl"), *(self.root / "certificates").glob("*.txt")]
+        for p in files:
+            to = folder / p.relative_to(self.root)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, to)
+            with to.open("r+b") as f:
+                os.fsync(f.fileno())
+        copy = MatterStore(folder, self.key_folder)
+        for p in copy.data.glob("*.enc"):
+            matter, _, part = p.stem.partition(".")
+            copy.load(matter, part)
+        return len(copy.matters())

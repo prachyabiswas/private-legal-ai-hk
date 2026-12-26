@@ -1,14 +1,17 @@
 """Orchestrator: gate -> retrieve (one matter + public law) -> LLM -> verify -> gate again -> audit."""
 import json
+import os
 import re
+import shutil
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 
 from . import erase
 from .audit import Audit, sha
-from .crypto_store import KeyFolder, MatterStore, safe_folders, write_whole
+from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import Gate, Withdrawn, number
 from .ingest import norm
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
@@ -27,13 +30,15 @@ TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter neve
 
 
 class App:
-    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None):
+    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None):
         """`root` is the run folder: encrypted matters and the log. `keys` is the key folder, with the saved access.
         generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}
-        forget_model() tells the model server to clear its memory and returns True if it did."""
+        forget_model() tells the model server to clear its memory and returns True if it did.
+        `backups` is a folder that gets a new backup after each withdrawal, because the older ones do not open any more."""
         self.root, self.keys = safe_folders(root, keys)
+        self.backups = self._safe_backup(backups, among=True) if backups else None
         self.key_folder, self.forget_model = KeyFolder(self.keys), forget_model
-        self.store, self.gate, self.audit = MatterStore(self.root, self.keys), Gate(), Audit(self.root / "audit.jsonl")
+        self.gate, self._backup_due, self.last_backup = Gate(), False, None
         self.embedder, self.generate, self.model, self.reranker = embedder, generate, model_name, reranker
         self._lock = threading.RLock()  # every change of access or data, and every release of an answer, holds it
         self._index = {}                # (matter, include_superseded) -> CachedIndex, dropped on erasure
@@ -45,9 +50,15 @@ class App:
             state = self.key_folder.load()
             if state:
                 self.gate.load(state)
-                self._styles, self._seeded = state["styles"], state["seeded"]
-            for m in [m for m, line in self.gate.withdrawn.items() if not line["finished"]]:
+                self._styles, self._seeded, self._backup_due = state["styles"], state["seeded"], state["backup_due"]
+            cut_off = {m: Path(line["run_folder"]) for m, line in self.gate.withdrawn.items() if not line["finished"]}
+            for folder in cut_off.values():     # a new master key made here would lock the matters there for good
+                if folder != self.root and (folder / "matter-keys.enc").exists():
+                    raise UnfinishedElsewhere(f"a withdrawal was cut off in {folder}. Start with that run folder first, so that it is finished")
+            self.store, self.audit = MatterStore(self.root, self.key_folder), Audit(self.root / "audit.jsonl")
+            for m in cut_off:
                 self._finish(m, stopped=True)
+            self._backup_after_withdrawal()
         except BaseException:
             self.close()
             raise
@@ -57,7 +68,7 @@ class App:
         self.key_folder.close()
 
     def _save(self):
-        self.key_folder.save({**self.gate.dump(), "styles": self._styles, "seeded": self._seeded})
+        self.key_folder.save({**self.gate.dump(), "styles": self._styles, "seeded": self._seeded, "backup_due": self._backup_due})
 
     # ---- loading -------------------------------------------------------------------------------------------------
     @staticmethod
@@ -307,7 +318,9 @@ class App:
             name = line or next((m for m in self._matters() if number(m) == number(matter)), None)
             if not name:
                 raise ValueError("there is no matter with this number")
-            return self._finish(name)
+            secs = self._finish(name)
+            self._backup_after_withdrawal()
+            return secs
 
     def _finish(self, matter, stopped=False):
         """The whole withdrawal. Each step may run twice: after a stop, the next start runs it again from the top."""
@@ -315,7 +328,7 @@ class App:
         papers, style = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style"))
         chunks = papers["chunks"] + style["chunks"]
         needles = erase.traces(chunks, papers["vecs"], self.store.key_of(matter))
-        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "papers": len({c["doc"] for c in papers["chunks"]}),
+        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "papers": len({c["doc"] for c in papers["chunks"]}),
                                     "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"])})
         self._styles.pop(matter, None)
         self._save()                            # from here on it is withdrawn, also if the computer stops now
@@ -339,9 +352,51 @@ class App:
             "traces": bool(chunks), "others": len(others), "hash": rec["hash"]})
         (self.root / "certificates").mkdir(exist_ok=True)
         write_whole(self.root / "certificates" / f"{matter}.txt", text.encode())
-        self.gate.withdrawn[matter]["finished"] = True
+        self.gate.withdrawn[matter]["finished"] = self._backup_due = True
+        self.gate.withdrawn[matter].pop("run_folder", None)
         self._save()
         return secs
+
+    # ---- backups -------------------------------------------------------------------------------------------------
+    def _safe_backup(self, folder, among=False):
+        """`among`: this folder holds many backups. The run folder may be one of them, after a restore."""
+        folder = safe_folder(folder, "backup folder", "legal-ai-backup")
+        if not apart(folder / "new" if among else folder, self.root) or not apart(folder, self.keys):
+            raise UnsafeFolder(f"the backup folder must be apart from the run folder and the key folder, such as {Path.home() / 'legal-ai-backup'}")
+        return folder
+
+    def backup(self, folder):
+        """A copy of the run folder, never of the keys. It is there in full and opens, or it is not there at all."""
+        with self._lock:
+            folder = self._safe_backup(folder)
+            if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
+                raise ValueError(f"the backup needs a new or empty folder: {folder}")
+            part = folder.with_name(folder.name + ".part")
+            if part.exists():                   # of a try that was stopped
+                shutil.rmtree(part)
+            part.mkdir(parents=True)
+            matters = self.store.copy_to(part)
+            if folder.exists():
+                folder.rmdir()
+            os.rename(part, folder)
+            self.audit.append(user="system", matter=None, outcome="backup", matters=matters)
+        return folder
+
+    def _backup_after_withdrawal(self):
+        """The older backups open nothing any more. If this one fails, the withdrawal still counts and the next start tries again."""
+        self.last_backup = None
+        if not self._backup_due or not self.backups:
+            return
+        name, n = time.strftime("after-withdrawal-%Y%m%d-%H%M%S"), 1
+        while (folder := self.backups / (name if n == 1 else f"{name}-{n}")).exists():
+            n += 1
+        try:
+            made = self.backup(folder)
+        except (OSError, ValueError) as e:
+            self.audit.append(user="system", matter=None, outcome="backup_failed", error=type(e).__name__)
+            return
+        self.last_backup, self._backup_due = made, False
+        self._save()
 
     @staticmethod
     def _other_records(matter):

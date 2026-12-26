@@ -7,7 +7,9 @@ What it does:
   1. downloads the embedder, the reranker and the models into --models-dir
   2. asks each model one question. A model that gives no valid answer, or that cuts a long prompt, is out
   3. runs all core questions with each model that is left
-  4. the most correct answers win. Models within 2 answers of the best: the faster one with six requests wins
+  4. only a model that fits fully on the graphics card can win, the others are there to compare. If none fits, only the
+     one with the largest share on the card can win. Of these, the most correct answers win. Models within 2 answers of
+     the best: the faster one with six requests wins
   5. runs the winner again next to plain RAG and the model alone (the baseline)
 
 It starts its own Ollama server, so an Ollama that is already open is not touched. The embedder and the reranker run on
@@ -101,7 +103,8 @@ class Server:
 
 
 class PretendServer:
-    """For --dry-run: the first model is right and slow, the second is right and fast, the third gives no JSON."""
+    """For --dry-run: the first model is right and slow, the second is right and fast but does not fit on the graphics card,
+    the third gives no JSON. So the first one must win."""
     def __init__(self, *_):
         pass
 
@@ -113,7 +116,7 @@ class PretendServer:
                 self.wfile.write(json.dumps(body).encode() + b"\n")
 
             def do_GET(self):
-                self.reply({"version": "pretended", "models": [{"name": m, "size": 10, "size_vram": 10, "context_length": NUM_CTX} for m in MODELS]})
+                self.reply({"version": "pretended", "models": [{"name": m, "size": 1000, "size_vram": 999 if m == MODELS[1] else 1000} for m in MODELS]})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -185,7 +188,7 @@ def check(model):
             pass
         with call("/api/ps") as r:
             m = next(m for m in json.loads(r.read())["models"] if m["name"] == model)
-        found["gpu"] = round(100 * m["size_vram"] / m["size"])
+        found["gpu"] = 100 * m["size_vram"] // m["size"]     # rounded down: 100 only if all of it is on the card
         found["together"] = six_together(model)
         start = [{"role": "user", "content": "Here is a list. " + " ".join(f"item {i}," for i in range(900)) + " Say yes."}]
         a = post(start, model, HOST)                # a repair (F13) sends the same start again. Is it read from the cache?
@@ -211,8 +214,11 @@ def totals(out, model):
     return done[-1] if done and done[-1]["part"] == "totals" and done[-1]["model"] == model else None
 
 
-def pick(results):
-    """The most correct answers win. Within CLOSE answers of the best, the faster model with six requests wins."""
+def pick(results, checks):
+    """Only models that fit fully on the graphics card can win, or, if none does, the largest share on it. Of these, the
+    most correct answers win. Within CLOSE answers of the best, the faster model with six requests wins."""
+    share = max(checks[m]["gpu"] for m in results)
+    results = {m: r for m, r in results.items() if checks[m]["gpu"] == share}
     right = {m: r["scores"]["system"]["answers"][0] for m, r in results.items()}
     near = [m for m in results if max(right.values()) - right[m] <= CLOSE]
     return max(near, key=lambda m: results[m]["load"]["per_minute"])
@@ -268,11 +274,11 @@ def summary(a, checks, results, winner=None, baseline=None):
         simplified = sum(any(SIMPLIFIED & set(c["text"]) for c in q["system"]["answer"]) for q in rows(out) if q["part"] == "core" and q["lang"] == "zh")
         score = lambda k: "/".join(map(str, s.get(k, ["-"])))
         md.append(f"| {'**' + m + '**' if m == winner else m} | {score('answers')} | {score('en')} | {score('zh')} | {r['load']['per_minute']:.1f} | {r['load']['p95']:.0f} s "
-                  f"| {c.get('gpu')}% | {'yes' if c.get('together') else 'NO'} | {broken} | {simplified} | {s.get('too_long', [0, 0])[1]} |")
+                  f"| {c['gpu']}%{', only to compare' if winner and c['gpu'] < checks[winner]['gpu'] else ''} | {'yes' if c.get('together') else 'NO'} | {broken} | {simplified} | {s.get('too_long', [0, 0])[1]} |")
     if winner:
-        md += ["", f"**Winner: {winner}.** Rule: the most correct answers. Within {CLOSE} answers of the best, the faster one with six requests."]
-        if checks[winner].get("gpu", 100) < 100:
-            md += ["", "The winner does not fit on the graphics card. PRD.md (F20) rules such a model out, so look at the others before you choose it."]
+        md += ["", f"**Winner: {winner}.** Rule: only a model that fits fully on the graphics card can win. Of these, the most correct answers. Within {CLOSE} answers of the best, the faster one with six requests."]
+        if checks[winner]["gpu"] < 100:
+            md += ["", f"WARNING: no model that finished fits fully on the graphics card. The winner has the largest share on it, {checks[winner]['gpu']}%."]
     for m, c in checks.items():
         if c.get("read_again"):
             md += ["", f"{m}: reading a long prompt took {c['read_again'][0]} s, and {c['read_again'][1]} s when it was sent again with a new last line."]
@@ -352,7 +358,7 @@ def main():
         summary(a, checks, results)
     if not results:
         sys.exit(f"No model finished. See {a.run_dir / 'summary.md'}")
-    winner = pick(results)
+    winner = pick(results, checks)
     print(f"The winner is {winner}. Baseline")
     summary(a, checks, results, winner)
     baseline = run(a, winner, a.run_dir / "baseline", server, env, [])

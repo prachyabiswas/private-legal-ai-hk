@@ -41,7 +41,7 @@ python3 tools/select_model.py --dry-run                            # one minute,
 python3 tools/select_model.py --models-dir /path/for/the/models    # several hours, best overnight
 ```
 
-The script downloads three models, checks each one, runs all core questions with them and picks the one with the most correct answers. If two are within 2 answers of each other, the faster one wins. Then it compares the winner with plain RAG and with the model alone. It starts its own Ollama server, and after a stop the same command goes on where it was. The result is `summary.md` in `legal-ai-run` in your home folder.
+The script downloads three models, checks each one, runs all core questions with them and picks one. Only a model that fits fully on the graphics card can win, and the others stay in the table to compare. If none fits, the one with the largest share on the card wins. Of the models that fit, the one with the most correct answers wins. If two are within 2 answers of each other, the faster one wins. Then it compares the winner with plain RAG and with the model alone. It starts its own Ollama server, and after a stop the same command goes on where it was. The result is `summary.md` in `legal-ai-run` in your home folder.
 
 ## What to try in the demo
 

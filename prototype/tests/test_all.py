@@ -417,7 +417,14 @@ def test_a_prompt_that_does_not_fit_is_an_error_without_client_text(ollama, repl
 @pytest.mark.parametrize("a,b,winner", [((40, 5), (38, 9), "b"), ((40, 5), (37, 9), "a"), ((40, 9), (39, 5), "a")])
 def test_most_correct_wins_and_speed_decides_within_two_answers(a, b, winner):
     result = lambda x: {"scores": {"system": {"answers": [x[0], 45]}}, "load": {"per_minute": x[1]}}
-    assert pick({"a": result(a), "b": result(b)}) == winner
+    assert pick({"a": result(a), "b": result(b)}, {"a": {"gpu": 100}, "b": {"gpu": 100}}) == winner
+
+
+@pytest.mark.parametrize("gpu_a,gpu_b,gpu_c,winner", [(99, 100, 100, "c"), (60, 80, 70, "b"), (80, 80, 70, "a")])
+def test_only_a_model_that_fits_on_the_graphics_card_wins_or_else_the_largest_share(gpu_a, gpu_b, gpu_c, winner):
+    result = lambda right: {"scores": {"system": {"answers": [right, 45]}}, "load": {"per_minute": 5}}
+    checks = {"a": {"gpu": gpu_a}, "b": {"gpu": gpu_b}, "c": {"gpu": gpu_c}, "out": {"failed": "no JSON"}}
+    assert pick({"a": result(44), "b": result(20), "c": result(30)}, checks) == winner
 
 
 def test_a_stopped_benchmark_goes_on_with_the_answers_it_has(tmp_path):

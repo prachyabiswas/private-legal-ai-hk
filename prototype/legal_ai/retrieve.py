@@ -87,6 +87,11 @@ class HashEmbedder:
         return vs
 
 
+def batch_for(model):
+    """On a processor, one text at a time is twice as fast: a batch fills short texts up to the longest one."""
+    return 1 if str(model.device) == "cpu" else 32
+
+
 class BGEEmbedder:
     """Real multilingual embedder. The lock is needed: Hugging Face fast tokenizers fail when threads share them."""
     def __init__(self, model_name="BAAI/bge-m3"):
@@ -95,7 +100,7 @@ class BGEEmbedder:
 
     def encode(self, texts):
         with self._lock:
-            return self.model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False)
+            return self.model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=batch_for(self.model))
 
 
 class CrossEncoderReranker:
@@ -107,7 +112,7 @@ class CrossEncoderReranker:
         if len(hits) <= 1:
             return hits[:top_k]
         with self._lock:
-            scores = self.model.predict([(query, h["parent"]) for h in hits])
+            scores = self.model.predict([(query, h["parent"]) for h in hits], show_progress_bar=False, batch_size=batch_for(self.model))
         order = sorted(range(len(hits)), key=lambda i: -float(scores[i]))
         return [hits[i] for i in order[:top_k]]
 

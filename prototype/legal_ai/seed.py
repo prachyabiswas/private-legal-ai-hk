@@ -2,6 +2,7 @@
 import csv
 import hashlib
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -95,20 +96,31 @@ class DiskCache:
         self.inner, self.name = embedder, embedder.name
         self.path = Path(folder) / f"embeddings-{hashlib.sha256(self.name.encode()).hexdigest()[:10]}.npz"
         self.mem = dict(np.load(self.path)) if self.path.exists() else {}
+        self._saved = len(self.mem)
 
     def encode(self, texts):
         keys = [hashlib.sha256(t.encode()).hexdigest() for t in texts]
         new = {k: t for k, t in zip(keys, texts) if k not in self.mem}
         if len(new) > 1:                # questions come one at a time and are not worth keeping
-            self.mem.update(zip(new, np.asarray(self.inner.encode(list(new.values())), dtype=np.float32)))
+            todo = list(new.items())
+            for i in range(0, len(todo), 500):      # in parts, so that a stop during a long law loses little
+                part = dict(todo[i:i + 500])
+                self.mem.update(zip(part, np.asarray(self.inner.encode(list(part.values())), dtype=np.float32)))
+                if len(todo) > 500:
+                    self.save()
         elif new:
             one = dict(zip(new, self.inner.encode(list(new.values()))))
             return np.array([one.get(k, self.mem.get(k)) for k in keys], dtype=np.float32)
         return np.array([self.mem[k] for k in keys], dtype=np.float32)
 
     def save(self):
+        if len(self.mem) == self._saved:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(self.path, **self.mem)
+        part = self.path.with_suffix(".part.npz")
+        np.savez(part, **self.mem)
+        os.replace(part, self.path)     # a run stopped while saving keeps the older file
+        self._saved = len(self.mem)
 
 
 def load_core(app, dataset, say=lambda *_: None):

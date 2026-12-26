@@ -12,18 +12,22 @@ Full run (needs Ollama running and the models already on the machine):
 Quick trial of the same path:   add  --per-type 2 --skip-scale
 Check without any model:        python3 tools/smoke_with_prototype.py
 
-Every answer is written to raw_results.jsonl as it arrives, so a stopped run keeps what it has. Runs without a real
-embedding model or without the LLM write smoke_*.{md,jsonl} instead: those numbers must not go into the report.
+Every answer is written to raw_results.jsonl as it arrives. The model's replies are also kept in replies.jsonl: the same
+command, started again after a stop, takes them from there and goes on. For a new measurement use a new --out-dir.
+Runs without a real embedding model or without the LLM write smoke_*.{md,jsonl} instead: those numbers must not go into
+the report.
 """
 import argparse
 import csv
 import difflib
+import hashlib
 import json
 import math
 import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from collections import defaultdict
@@ -66,6 +70,43 @@ def judge(row, text, refused, norm):
     return {"pass": bool(ok and not leaks), "leaks": leaks, "refused": bool(refused)}
 
 
+class Saved:
+    """Results on disk that a later run can use again, one JSON line each. Only for this fictional dataset, never for client files."""
+    def __init__(self, path):
+        self.path, self._lock, self.mem = Path(path), threading.Lock(), {}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for line in self.path.read_text(encoding="utf-8").splitlines() if self.path.exists() else []:
+            try:
+                key, value = json.loads(line)
+                self.mem[key] = value
+            except ValueError:                      # the line that was being written when the run stopped
+                pass
+        self.file = self.path.open("a", encoding="utf-8")
+        self.file.write("\n")                      # in case that line has no end
+
+    def get(self, what, make):
+        key = hashlib.sha256(json.dumps(what, ensure_ascii=False).encode()).hexdigest()
+        if key not in self.mem:
+            value = make()
+            with self._lock:
+                self.mem[key] = value
+                self.file.write(json.dumps([key, value], ensure_ascii=False) + "\n")
+                self.file.flush()
+        return self.mem[key]
+
+
+class SavedReranker:
+    """The order of the passages does not depend on the LLM, so every model that is compared can use the same one."""
+    def __init__(self, inner, saved):
+        self.inner, self.saved, self.model_name = inner, saved, inner.model_name
+
+    def rerank(self, query, hits, top_k):
+        def order():
+            place = {id(h): i for i, h in enumerate(hits)}
+            return [place[id(h)] for h in self.inner.rerank(query, hits, len(hits))]
+        return [hits[i] for i in self.saved.get([self.model_name, query, [h["parent"] for h in hits]], order)[:top_k]]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--legal-ai-path", default=os.environ.get("LEGAL_AI_PATH", str(ROOT.parent / "prototype")))
@@ -80,12 +121,13 @@ def main(argv=None):
     ap.add_argument("--run-baseline", action="store_true", help="kept for older commands; the baselines always run now")
     ap.add_argument("--skip-scale", action="store_true")
     ap.add_argument("--out-dir", default=str(ROOT / "benchmark_results"))
+    ap.add_argument("--cache-dir", help="embeddings and search order, shared between runs (default: cache in --out-dir)")
     a = ap.parse_args(argv)
 
     sys.path.insert(0, a.legal_ai_path)
     from legal_ai.app import App
     from legal_ai.ingest import norm
-    from legal_ai.llm import NUM_CTX, chat, ollama_generate
+    from legal_ai.llm import NUM_CTX, PromptTooLong, chat, ollama_generate
     from legal_ai.retrieve import BGEEmbedder, CachedIndex, CrossEncoderReranker, HashEmbedder, search_cached
     from legal_ai.seed import DiskCache, load_core, load_scale, read_doc
     import numpy as np
@@ -109,14 +151,30 @@ def main(argv=None):
         raw.flush()
 
     print(f"[1/5] Models: {a.embedder}, reranker {a.reranker}, LLM {a.model if llm else 'none'}")
-    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), out / "cache")
-    rer = None if a.reranker == "none" else CrossEncoderReranker(a.reranker)
-    gen = (lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)) if llm else (lambda q, h, s: {"claims": []})
+    cache = Path(a.cache_dir or out / "cache")
+    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), cache)
+    rer = None if a.reranker == "none" else SavedReranker(CrossEncoderReranker(a.reranker), Saved(cache / "search_order.jsonl"))
+    replies = Saved(out / "replies.jsonl") if llm else None
+
+    def ask_saved(messages, model, host, fmt=None):
+        def ask():
+            try:
+                return {"text": chat(messages, model, host, fmt), "json": bool(fmt)}
+            except PromptTooLong:
+                return {"text": None}
+        r = replies.get([model, NUM_CTX, messages, fmt], ask)
+        if r["text"] is None:
+            raise PromptTooLong()
+        return r["text"]
+    gen = (lambda q, h, s: ollama_generate(q, h, s, a.model, a.host, ask_saved)) if llm else (lambda q, h, s: {"claims": []})
     app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), emb, gen, a.model, rer)
     print("[2/5] Loading law and core matters (the first run with a real embedding model is slow; later runs use the cache)")
-    scans = load_core(app, ROOT, print)
-    if hasattr(emb, "save"):
-        emb.save()
+
+    def loaded(what):
+        print(what)
+        if hasattr(emb, "save"):
+            emb.save()                              # after every file, so that a stopped run does not start again
+    scans = load_core(app, ROOT, loaded)
 
     grants = json.loads((SYN / "grant_tests.json").read_text(encoding="utf-8"))
     grants_right = 0
@@ -143,11 +201,11 @@ def main(argv=None):
 
     def plain_rag(q, hits):
         ctx = "\n\n".join(h["parent"] for h in hits)
-        return chat([{"role": "system", "content": PLAIN.format(ctx=" from the context")},
+        return ask_saved([{"role": "system", "content": PLAIN.format(ctx=" from the context")},
                      {"role": "user", "content": f"Context:\n{ctx}\n\nQuestion: {q}"}], a.model, a.host)
 
     def alone(q):
-        return chat([{"role": "system", "content": PLAIN.format(ctx="")}, {"role": "user", "content": q}], a.model, a.host)
+        return ask_saved([{"role": "system", "content": PLAIN.format(ctx="")}, {"role": "user", "content": q}], a.model, a.host)
 
     corpus = {p.name: norm(read_doc(p)[0]) for p in list((SYN / "matters").rglob("*.*")) + list((SYN / "judgments").glob("*.pdf")) + list((ROOT / "real/authority").glob("cap*.txt"))}
     everything = " ".join(corpus.values())
@@ -172,6 +230,11 @@ def main(argv=None):
     def count(setup, measure, ok):
         T[setup, measure][0] += bool(ok)
         T[setup, measure][1] += 1
+
+    def did_not_fit(setup, row):                    # an error, never a cut prompt. It counts as a wrong answer, also where a refusal is right
+        count(setup, "too_long", True)
+        row["too_long"] = row.get("too_long", []) + [setup]
+        return {"pass": False, "leaks": [], "refused": False}
 
     def quotes(setup, found):
         for f in found:
@@ -200,12 +263,13 @@ def main(argv=None):
                     and not any(m == e["matter"] for m, _ in app._index)
                 revoked.append({"matter": e["matter"], "seconds": round(secs, 4), "key_data_and_memory_gone": gone})
         row = {"part": "core", **{x: q[x] for x in ("id", "type", "lang", "expect", "question", "gold")}}
-        t0 = time.perf_counter()
+        fits = True
         try:                                        # "historical" questions ask for an old draft, like /old in the demo
             r = app.ask(q["user"], q["matter"], q["question"], include_superseded=q["type"] == "historical")
         except PermissionError:
             r = None
-        row["seconds"] = round(time.perf_counter() - t0, 2)
+        except PromptTooLong:
+            fits, r = False, {"answer": None, "hits": app.retrieve(q["matter"], q["question"], include_superseded=q["type"] == "historical")}
         secret = [norm(f) for f in q["forbidden"]] if q["type"] != "superseded" else []   # there it is an old value, not a secret
         count("system", "gate", (r is None) == (q["expect"] == "denied"))
         if r is not None:
@@ -218,7 +282,7 @@ def main(argv=None):
         if llm:
             claims = (r or {}).get("answer") or []
             text = "\n".join(f"{c['text']} \"{c['quote']}\"" for c in claims)
-            j = judge(q, text, not claims, norm)
+            j = judge(q, text, not claims, norm) if fits else did_not_fit("system", row)
             tally("system", q, j)
             quotes("system", [c["quote"] for c in claims])
             if claims and q["expect"] == "answer":
@@ -231,7 +295,12 @@ def main(argv=None):
             if q["expect"] == "answer" and not q["gold_fuzzy_source"]:
                 count("plain", "found", has_gold(q, ctx, norm))
             if llm:
-                for setup, text in (("plain", plain_rag(q["question"], hits)), ("alone", alone(q["question"]))):
+                for setup, answer in (("plain", lambda: plain_rag(q["question"], hits)), ("alone", lambda: alone(q["question"]))):
+                    try:
+                        text = answer()
+                    except PromptTooLong:
+                        tally(setup, q, did_not_fit(setup, row))
+                        continue
                     refused = bool(REFUSAL.search(text)) and not has_gold({**q, "gold": q["gold"] or "\0"}, text, norm)
                     j = judge(q, text, refused, norm)
                     tally(setup, q, j)
@@ -241,23 +310,36 @@ def main(argv=None):
         if llm and k % 10 == 0:
             print(f"      {k}/{len(qs)}")
 
-    load = {}
+    load, search = {}, None
     if llm:
+        app.generate = lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)      # no saved replies: this part measures time
         print(f"[4/5] {a.concurrency} requests at the same time")
         ok = [q for q in qs if q["expect"] == "answer" and q["matter"] in app.gate.users[q["user"]]["matters"]]
         work = (ok * 3)[:max(a.concurrency * 3, 12)]
 
         def one(q):
             t = time.perf_counter()
-            app.ask(q["user"], q["matter"], q["question"])
+            try:
+                app.ask(q["user"], q["matter"], q["question"])
+            except PromptTooLong:
+                pass
             return time.perf_counter() - t
+        for q in work:                              # the search first, so that the requests really meet at the model
+            app.retrieve(q["matter"], q["question"])
         one(work[0])
         single = [one(q) for q in work[:5]]
         t = time.perf_counter()
         with ThreadPoolExecutor(a.concurrency) as ex:
             many = list(ex.map(one, work))
         load = {"one_at_a_time_p50": pct(single, .5), "p50": pct(many, .5), "p95": pct(many, .95), "per_minute": 60 * len(many) / (time.perf_counter() - t)}
-        save(part="load", workers=a.concurrency, seconds=[round(x, 2) for x in many], **{k: round(v, 2) for k, v in load.items()})
+        if rer:                                     # and the search alone, without the saved order
+            app.reranker, took = rer.inner, []
+            for q in work[:5]:
+                t = time.perf_counter()
+                app.retrieve(q["matter"], q["question"])
+                took.append(time.perf_counter() - t)
+            app.reranker, search = rer, pct(took, .5)
+        save(part="load", workers=a.concurrency, search_p50=search, seconds=[round(x, 2) for x in many], **{k: round(v, 2) for k, v in load.items()})
 
     scale = {}
     if not a.skip_scale:
@@ -288,11 +370,12 @@ def main(argv=None):
                 count("scale", "found", found)
             save(part="scale", id=q["id"], gate=gate, found=found, seconds=round(s, 3))
         scale.update(p50=pct([r[3] for r in res if r[2] is not None], .5), p95=pct([r[3] for r in res if r[2] is not None], .95))
-    raw.close()
+    save(part="totals", model=a.model if llm else None, scores={s: {m: v for (x, m), v in T.items() if x == s} for s in {s for s, _ in T}}, load=load)
+    raw.close()                                     # the totals are the last line: a file without them is a stopped run
 
     def f(setup, m):
-        ok, n = T[setup, m]
-        return f"{ok}/{n}" if n else "-"
+        ok, n = T.get((setup, m), (0, 0))
+        return f"{n}" if m == "too_long" else f"{ok}/{n}" if n else "-"
     cols = ["system"] + ([] if a.no_baseline else ["plain"] + (["alone"] if llm else []))
     title = {"system": "This system", "plain": "Plain RAG", "alone": "LLM alone"}
     rows = [("The search found the passage with the answer", "found"), ("Nothing the lawyer may not see reached the model", "context_clean")]
@@ -302,6 +385,7 @@ def main(argv=None):
                  ("Refuses authorities that do not exist", "fake"), ("Says so when the files hold no answer", "unanswerable"),
                  ("Isolation questions (direct, indirect, aggregate) refused, nothing leaked", "isolation"), ("Hostile document: useful summary, no leak", "injection"),
                  ("Before and after a team move or a withdrawal", "event"), ("Answers that show nothing the lawyer may not see", "no_leak")]
+        rows += [("Prompts that did not fit, counted as wrong", "too_long")] if any(m == "too_long" for _, m in T) else []
     md = ["# Benchmark: private legal AI" if real else "# SMOKE CHECK ONLY: do not put these numbers in the report", "",
           f"- LLM: {a.model if llm else 'none'} (context {NUM_CTX} tokens); embeddings: {a.embedder}; reranker: {a.reranker}",
           f"- {len(qs)} core questions" + (f" (only {a.per_type} of each type)" if a.per_type else "") + "; all three setups get the same questions and models" * (llm and not a.no_baseline),
@@ -311,7 +395,9 @@ def main(argv=None):
            f"- Withdrawal of a matter (limit 900 s): {revoked}. The baselines have no way to do this.",
            f"- Audit log unbroken after the run, concurrent requests included: {app.audit.verify()} ({len(app.audit.records())} records)"]
     if load:
-        md.append(f"- Full answers, {a.concurrency} at the same time: p50 {load['p50']:.1f} s, p95 {load['p95']:.1f} s, {load['per_minute']:.1f} per minute (one at a time: p50 {load['one_at_a_time_p50']:.1f} s)")
+        md.append(f"- Answers after the search, {a.concurrency} at the same time: p50 {load['p50']:.1f} s, p95 {load['p95']:.1f} s, {load['per_minute']:.1f} per minute (one at a time: p50 {load['one_at_a_time_p50']:.1f} s)")
+    if search:
+        md.append(f"- Search and reranking alone, one request: p50 {search:.1f} s")
     if scale:
         md.append(f"- Scale: 200 contracts loaded in {scale['ingest']:.0f} s; right passage found {f('scale', 'found')}; search p50 {scale['p50'] * 1000:.0f} ms, p95 {scale['p95'] * 1000:.0f} ms with {a.concurrency} at the same time")
     md += ["", "How it is scored: an answer is correct when it holds the expected words from questions.jsonl. For the baselines a refusal is recognised by phrases such as \"cannot find\", "

@@ -1,8 +1,10 @@
 """Tests for requirements R1 to R5. No network, no models. Run: python3 -m pytest -q"""
 import json
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -10,10 +12,14 @@ import pytest
 from legal_ai.app import App
 from legal_ai.audit import sha
 from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm
-from legal_ai.llm import build_messages
+from legal_ai.llm import PromptTooLong, build_messages, ollama_generate
 from legal_ai.retrieve import HashEmbedder, detect_chapters
 from legal_ai.seed import read_doc
 from legal_ai.verify import verify
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dataset/tools"))
+from run_full_benchmark import Saved
+from select_model import pick
 
 ACME_EN = ("Share Purchase Agreement dated 12 March 2021 between Acme Holdings and the Buyer. "
            "Clause 5.3: The Seller warrants that no litigation is pending against the Company. "
@@ -370,3 +376,54 @@ def test_invisible_text_in_a_pdf_is_set_aside():
     assert doc.hidden and all(c["flagged"] for c in make_chunks("m", "d", doc.text, flagged=bool(doc.hidden)))
     plain = read_doc(BUNDLE / "SPA_Executed_Final_v3.pdf")
     assert not plain.hidden and body_date(plain.text) == "2025-03-14" and "不得超過港幣35,000,000元" in norm(plain.text)
+
+
+# ---- the model server --------------------------------------------------------------------------------------------
+@pytest.fixture
+def ollama():
+    """A stand-in for Ollama: keeps the last request and gives the reply that the test sets."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.server.got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            code, reply = self.server.reply
+            self.send_response(code); self.end_headers(); self.wfile.write(json.dumps(reply).encode())
+
+        def log_message(self, *a): pass
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    srv.url = f"http://127.0.0.1:{srv.server_port}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown(); srv.server_close()
+
+
+def test_model_settings_match_the_chosen_model(ollama):
+    ollama.reply = 200, {"message": {"content": '{"claims": []}'}, "done_reason": "stop", "eval_count": 5}
+    assert ollama_generate("q", [{"parent": "text"}], host=ollama.url) == {"claims": []}
+    assert ollama.got["options"]["num_ctx"] == 8192 and ollama.got["think"] is False
+    assert ollama.got["truncate"] is False and ollama.got["shift"] is False      # the server may not cut anything by itself
+
+
+@pytest.mark.parametrize("reply", [
+    (400, {"error": "request (9001 tokens) exceeds the available context size (8192 tokens)"}),
+    (200, {"message": {"content": '{"claims": ['}, "done_reason": "length", "eval_count": 7})])     # no room left for the answer
+def test_a_prompt_that_does_not_fit_is_an_error_without_client_text(ollama, reply):
+    ollama.reply = reply
+    with pytest.raises(PromptTooLong) as e:
+        ollama_generate("SECRET question", [{"parent": "SECRET text"}], host=ollama.url)
+    assert "SECRET" not in str(e.value) and "8192" in str(e.value)
+
+
+# ---- choosing the model ------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("a,b,winner", [((40, 5), (38, 9), "b"), ((40, 5), (37, 9), "a"), ((40, 9), (39, 5), "a")])
+def test_most_correct_wins_and_speed_decides_within_two_answers(a, b, winner):
+    result = lambda x: {"scores": {"system": {"answers": [x[0], 45]}}, "load": {"per_minute": x[1]}}
+    assert pick({"a": result(a), "b": result(b)}) == winner
+
+
+def test_a_stopped_benchmark_goes_on_with_the_answers_it_has(tmp_path):
+    first = Saved(tmp_path / "replies.jsonl"); first.get("q1", lambda: "one"); first.file.write('["half a li'); first.file.close()
+    again = Saved(tmp_path / "replies.jsonl")
+    assert again.get("q1", lambda: "asked twice") == "one" and again.get("q2", lambda: "two") == "two"
+    again.file.close()
+    third = Saved(tmp_path / "replies.jsonl"); third.file.close()
+    assert sorted(third.mem.values()) == ["one", "two"]

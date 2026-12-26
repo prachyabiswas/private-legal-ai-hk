@@ -31,7 +31,17 @@ python3 tools/run_full_benchmark.py --concurrency 6              # the full benc
 
 The first run embeds about 13,000 law passages, and the benchmark adds 200 contracts. That is slow without a GPU. The result is cached, so later runs start fast.
 
-Six requests at once need roughly 10 to 11 GB of memory for this 7B model. This is an estimate: about 5 GB for the model and 0.9 GB per request with a 16,384-token context. With less memory, lower `OLLAMA_NUM_PARALLEL`. Try other models with `--model`.
+Each request has a context of 8,192 tokens. A prompt that does not fit is refused with an error and is never cut. Six requests at once need roughly 7 to 8 GB of memory for this 7B model. This is an estimate. With less memory, lower `OLLAMA_NUM_PARALLEL` or try a smaller model with `--model`.
+
+## Choose the model for your computer
+
+```bash
+cd dataset
+python3 tools/select_model.py --dry-run                            # one minute, no model needed
+python3 tools/select_model.py --models-dir /path/for/the/models    # several hours, best overnight
+```
+
+The script downloads three models, checks each one, runs all core questions with them and picks the one with the most correct answers. If two are within 2 answers of each other, the faster one wins. Then it compares the winner with plain RAG and with the model alone. It starts its own Ollama server, and after a stop the same command goes on where it was. The result is `summary.md` in `legal-ai-run` in your home folder.
 
 ## What to try in the demo
 

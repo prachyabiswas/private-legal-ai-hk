@@ -8,9 +8,11 @@ import shutil
 import sys
 import threading
 import time
+import _thread
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 import demo
 from demo import quote_only
-from legal_ai.app import TEAM_STYLES, App
+from legal_ai.app import TEAM_STYLES, App, Stopped
 from legal_ai.audit import sha
 from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder
 from legal_ai.gate import Withdrawn
@@ -418,6 +420,161 @@ def test_conflict_and_decision_in_the_demo(two, capsys):
     assert "risk.partner" in out("/log")
     records = {r["outcome"]: r.get("by") for r in two.audit.records()}
     assert records["conflict"] == records["decided"] == "risk.partner"
+
+
+# ---- sources first (R3, R4) ---------------------------------------------------------------------------------------
+def test_sources_are_shown_only_after_a_gate_check_and_a_log_record(world):
+    did, check = [], world.gate.check
+    world.gate.check = lambda *a: did.append("gate") or check(*a)
+    world.generate = lambda q, s, style="": did.append("model") or honest(q, s)
+
+    def show(lines):
+        did.append("sources"); assert world.audit.records()[-1]["outcome"] == "sources_shown" and lines
+    r = world.ask("alice", "m_acme", Q, show=show)
+    assert [x for i, x in enumerate(did) if not i or did[i - 1] != x] == ["gate", "sources", "gate", "model", "gate"]
+    first, last = world.audit.records()[-2:]
+    assert first["request"] == last["request"] and (first["outcome"], last["outcome"]) == ("sources_shown", "answered") and last["hash"] == r["audit_hash"]
+    assert [s["fp"] for s in first["sources"]] == [s["fp"] for s in last["sources"]]
+    world.ask("alice", "m_acme", Q, show=show)
+    assert world.audit.records()[-1]["request"] != last["request"]
+
+
+@pytest.mark.parametrize("change", ["move", "revoke"])
+def test_access_that_ends_before_the_sources_shows_nothing(world, change):
+    search, shown = world.retrieve, []
+
+    def then_ends(*a, **k):
+        hits = search(*a, **k)
+        world.move_team("alice", "dr") if change == "move" else world.revoke("m_acme")
+        return hits
+    world.retrieve = then_ends
+    world.generate = lambda *a: pytest.fail("the model was asked")
+    with pytest.raises(PermissionError):
+        world.ask("alice", "m_acme", Q, show=shown.append)
+    assert not shown and world.audit.records()[-1]["outcome"] == "withheld" and "sources_shown" not in [r["outcome"] for r in world.audit.records()]
+
+
+def test_a_matter_that_is_erased_during_the_search_gives_no_other_error(world):
+    world.retrieve = lambda *a, **k: world.revoke("m_acme") and world.store.load("m_acme")
+    with pytest.raises(PermissionError, match="ended during the request"):
+        world.ask("alice", "m_acme", Q)
+    assert world.audit.records()[-1]["outcome"] == "withheld"
+
+
+def test_access_that_ends_after_the_sources_withholds_the_answer_and_the_log_says_what_was_seen(world):
+    shown = []
+    got = while_writing(world, lambda: world.revoke("m_acme"), "alice", "m_acme", Q, show=shown.append)
+    assert isinstance(got, PermissionError) and len(shown) == 1
+    last = world.audit.records()[-1]
+    assert last["outcome"] == "withheld"
+    seen = world.reconstruct(last["hash"], "partner.ma")["sources_seen"]
+    assert seen <= last["ts"] and seen == next(r["ts"] for r in world.audit.records() if r["outcome"] == "sources_shown")
+    code = world.ask("bob", "m_beta", "delivery")["audit_hash"]
+    assert world.reconstruct(code, "partner.dr")["sources_seen"] is None
+
+
+def test_without_the_option_a_question_gives_the_same_as_before(world):
+    a, b = world.ask("alice", "m_acme", Q), world.ask("alice", "m_acme", Q, show=lambda lines: None)
+    assert {k: v for k, v in a.items() if k != "audit_hash"} == {k: v for k, v in b.items() if k != "audit_hash"}
+    assert set(a) == {"answer", "audit_hash", "hits", "dropped", "warnings"}
+    first, *_, last = world.audit.records()
+    assert set(last) - set(first) == {"request"} and len(world.audit.records()) == 3
+
+
+def test_one_line_for_each_paper_or_law(asked):
+    app, _ = asked
+    app.add_authority(make_judgment_chunks("case", "NOT A REAL JUDGMENT\nA Ltd v B Ltd [2024] HKCFI 90001\nJudgment date 3 May 2024\n[1] The indemnity cap is a cap."))
+    lines = []
+    r = app.ask("amy.wong", "M-2025-014", CAP_Q, show=lines.extend)
+    papers = [x["document"] for x in lines if x["kind"] == "matter"]
+    assert len(papers) == len(set(papers)) == len({h["doc"] for h in r["hits"] if h["kind"] == "matter"})
+    draft = next(x for x in lines if x["name"] == "spa_draft_v2_txt")
+    assert "clause 9.2" in draft["clauses"] and draft["date"] == "2025-04-21" and draft["binding"] is False and draft["standing"] == "latest draft, not signed"
+    law = next(x for x in lines if x["name"] == "Cap. 71")
+    assert law["binding"] and law["date"] == "2026-11-16" and any(c.startswith(("s.", "Sch.", "Pt.", "long")) for c in law["clauses"])
+    case = [x for x in lines if "HKCFI" in x["name"]]
+    assert not any(x["binding"] for x in case) and all("invented" in x["standing"] for x in case)
+
+
+def test_a_question_can_be_stopped_and_its_answer_is_never_shown(world):
+    stop, started, go = threading.Event(), threading.Event(), threading.Event()
+    world.generate = lambda q, s, style="": started.set() or go.wait(20) and honest(q, s)
+    with ThreadPoolExecutor(1) as ex:
+        f = ex.submit(world.ask, "alice", "m_acme", Q, show=lambda x: None, stop=stop)
+        assert started.wait(20); stop.set()
+        with pytest.raises(Stopped):
+            f.result(5)                                                     # at once, not when the model is ready
+        assert world.audit.records()[-1]["outcome"] == "stopped" and world._writing == 1
+        go.set(); until(lambda: not world._writing)                         # a withdrawal would have waited for it
+    assert world.audit.records()[-1]["outcome"] == "stopped" and world.audit.verify()
+
+
+@pytest.fixture
+def screen(world, capsys, monkeypatch):
+    world.d = demo.Demo(world)
+    world.d.do("/as alice m_acme")
+
+    def out(line):
+        capsys.readouterr(); world.d.do(line)
+        return capsys.readouterr().out
+    world.out = out
+    monkeypatch.setattr(demo, "WAIT", .3)
+    return world
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError(), IncompleteRead(b""), RuntimeError("x"), PromptTooLong(), KeyError("message")])
+def test_the_demo_keeps_the_sources_and_stays_open_when_the_model_is_off(screen, error):
+    def off(*a):
+        raise error
+    screen.generate = off
+    said = screen.out(Q)
+    assert "Sources" in said and "spa" in said and said.count("The model did not answer") == 1 and "Traceback" not in said
+    assert screen.audit.records()[-1]["outcome"] == "error" and screen.audit.records()[-1]["error"] == type(error).__name__
+    screen.generate = honest
+    assert "quote:" in screen.out(Q)
+
+
+def test_ctrl_c_stops_the_answer_and_not_the_demo(screen, monkeypatch, capsys):
+    go = threading.Event()
+
+    def slow(q, s, style=""):
+        _thread.interrupt_main(); go.wait(20)
+        return honest(q, s)
+    screen.generate = slow
+    said = screen.out(Q); go.set()
+    assert "Sources" in said and "Stopped" in said and "quote:" not in said and screen.audit.records()[-1]["outcome"] == "stopped"
+    screen.generate = honest
+    erase = screen.store.erase
+    monkeypatch.setattr(screen.store, "erase", lambda m: _thread.interrupt_main() or time.sleep(.4) or erase(m))
+    said = screen.out("/revoke m_acme")                                     # a withdrawal is never cut in half
+    assert "wait" in said and "Nothing of this matter was found" in said
+    typed = iter([KeyboardInterrupt(), "/who", KeyboardInterrupt(), "/quit"])
+
+    def read(prompt):
+        x = next(typed)
+        if isinstance(x, BaseException):
+            raise x
+        return x
+    demo.loop(screen.d, read)
+    assert "alice" in capsys.readouterr().out and next(typed, None) is None
+
+
+def test_a_command_during_an_answer(screen):
+    screen.generate = quote_only
+    question = "What does the seller warrant about pending litigation against the company?"
+    start = time.monotonic()
+    assert "quote:" in screen.out(question) and time.monotonic() - start < 5
+    said = screen.out(f"/during /move alice dr | {question}")
+    order = [said.index(x) for x in ("Sources", "alice is now in dr", "signed out", "withheld")]
+    assert order == sorted(order) and "quote:" not in said and "sources" in said[order[-1]:]
+    assert [r["outcome"] for r in screen.audit.records()[-3:]] == ["sources_shown", "moved", "withheld"]
+    screen.d.do("/as bob m_beta")
+    said = screen.out("/during /move alice DR | How late was the delivery in weeks?")
+    assert "no team" in said and "quote:" in said                           # the command failed, and the answer comes
+    for bad in ("/during /quit | x", "/during /as alice m_acme | x", "/during /who", "/during hello | x", "/during /during /who | x"):
+        assert "/during" in screen.out(bad) and "bob" in screen.d.prompt()
+    screen.d.do("/as bob m_acme")
+    assert "alice" not in screen.out("/during /who | anything")             # refused at once, so nothing was written during which it could run
 
 
 # ---- run folder and key folder ------------------------------------------------------------------------------------

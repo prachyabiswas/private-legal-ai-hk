@@ -8,6 +8,7 @@ Then type a question, or a command:
   /as amy.wong M-2025-014     work as this lawyer on this matter
   /as partner.ma              a partner needs no matter: partner.ma, partner.dr, partner.emp, partner.ip or risk.partner
   /old <question>             the same, with superseded drafts included and marked
+  /during <command> | <question>    asks the question and runs the command while the answer is being written
   /papers                     the papers of this matter: version, date, author and status
   /check <claim> | <quote>    put a claim through the citation check: kept, or the reason why it is removed
   /move edward.tam dr         a lawyer changes team
@@ -19,17 +20,19 @@ Then type a question, or a command:
   /backup <new folder>        copy the run folder, without the keys. Start with --run-dir <folder> to use it
   /audit <first characters>   reconstruct an earlier request. Only for risk.partner and the partner of that team
   /compare <code> <file>      is the firm's own copy of a paper the text that was read then?
-  /who   /log   /help   /quit
+  /who   /log   /help   /quit      Ctrl+C stops an answer, not the demo
 """
 import argparse
 import os
 import re
 import shutil
 import sys
+import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 
-from legal_ai.app import App, clause_name
+from legal_ai.app import App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
 from legal_ai.llm import HOST, MODEL, forget, ollama_generate
@@ -40,8 +43,13 @@ from legal_ai.seed import DiskCache, load_core, read_doc
 STOP = set("what which who whom when where how is are was were the a an of in on to for and or under does do did can has have it this that".split())
 
 
+WAIT = 3        # seconds that the stand-in needs for an answer in /during, so that there is something to interrupt
+MEANWHILE = ("/move", "/leave", "/grant", "/conflict", "/decide", "/revoke", "/backup", "/papers", "/check", "/who", "/log", "/audit", "/compare")
+
+
 def quote_only(question, hits, style=""):
     """Stand-in when no LLM is running: quotes the clause or the sentence that covers most of the question, or nothing."""
+    time.sleep(quote_only.wait)
     want, best = {t for t in tok(question) if t not in STOP}, (0.45, None)
     for i, h in enumerate(hits, 1):
         text, start = h["parent"][len(h["label"]):], 0
@@ -70,6 +78,9 @@ def start_again(a):
         sys.exit(f"REFUSED: {e if isinstance(e, FolderInUse) else 'could not delete everything (' + type(e).__name__ + '). Close other programs and use --fresh again'}")
 
 
+quote_only.wait = 0
+
+
 def build(a):
     try:
         safe_folders(a.run_dir, a.key_dir)      # before the models, which take a while to load
@@ -93,6 +104,7 @@ def build(a):
         elif "from the run folder" in s:
             kept.append(s)
     scans = load_core(app, a.dataset, say)
+    app._law_index()                            # now, so that the first question does not wait for it
     if hasattr(emb, "save"):
         emb.only_law()
         emb.save()
@@ -138,6 +150,9 @@ def audit(app, user, code):
     print(f"  index version {str(st.get('index'))[:12]}, law version {str(st.get('law'))[:12]}, read with {st.get('reader')}")
     print(f"  log unbroken: {r['chain_valid']}, this record unchanged: {r['record_valid']}, matter erased later: {r['matter_revoked']}")
     print(f"  style notes used: {', '.join(r['style_notes']) or 'none'}")
+    if r.get("request"):
+        seen = f"sources shown at {time.strftime('%H:%M:%S', time.localtime(r['sources_seen']))}" if r["sources_seen"] else "the sources were not shown"
+        print(f"  request {r['request']}: {seen}{', and then the answer was withheld' if r['sources_seen'] and r['outcome'] == 'withheld' else ''}")
     for s in r.get("sources", []):
         what = s["chunk"] if s["kind"] == "authority" else f"document {s['document']}, {clause_name(s['clause'])}{' (' + s['name'] + ')' if 'name' in s else ''}"
         print(f"    {'cited ' if s['cited'] else 'read  '}{what}, dated {s['version'] or 'unknown'}, fingerprint {s['fp'][:12]}: {s['check']}")
@@ -203,20 +218,118 @@ class Demo:
 
     def do(self, line):
         """Runs one line. True means stop."""
-        cmd, _, rest = line.strip().partition(" ")
+        line = line.strip()
+        cmd, _, rest = line.partition(" ")
+        if cmd == "/quit":
+            return True
+        if cmd == "/during":
+            self.during(rest)
+        elif cmd == "/old" or cmd and not cmd.startswith("/"):
+            self.guard(lambda: self.question(rest if cmd == "/old" else line, old=cmd == "/old"))
+        elif cmd:
+            self.guard(lambda: self.wait(lambda: self.command(cmd, rest.strip())))
+
+    @staticmethod
+    def guard(run):
+        """No error ends the demo. The message never holds text of a paper."""
         try:
-            if cmd == "/quit":
-                return True
-            if cmd:
-                self.command(cmd, rest.strip(), line.strip())
+            run()
         except PermissionError as e:
             print(f"  REFUSED: {e}")
         except (KeyError, ValueError, TypeError, IndexError) as e:
             print(f"  cannot do that: {e}")
-        except OSError as e:
+        except Exception as e:
             print(f"  cannot do that: {type(e).__name__}")
 
-    def command(self, cmd, rest, line):
+    @staticmethod
+    def wait(run, stop=None):
+        """Runs it in a second thread, because Ctrl+C reaches only the first one. So it never cuts a withdrawal in half."""
+        got = {}
+
+        def work():
+            try:
+                got["value"] = run()
+            except Exception as e:
+                got["error"] = e
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        while t.is_alive():
+            try:
+                t.join(.1)
+            except KeyboardInterrupt:
+                if stop:
+                    stop.set()
+                else:
+                    print("  This cannot be stopped halfway. Please wait ...")
+        if "error" in got:
+            raise got["error"]
+        return got.get("value")
+
+    def during(self, rest):
+        """/during <command> | <question>: runs the command while the answer to the question is being written."""
+        command, bar, question = (x.strip() for x in rest.rpartition("|"))
+        cmd, _, args = command.partition(" ")
+        if not bar or not question or cmd not in MEANWHILE:
+            print(f"  /during <command> | <question>. The command is one of {', '.join(MEANWHILE)}")
+            return
+        self.guard(lambda: self.question(question, meanwhile=lambda: self.guard(lambda: self.wait(lambda: self.command(cmd, args.strip())))))
+
+    def question(self, question, old=False, meanwhile=None):
+        if not self.matter:
+            print(f"  {self.user} opens audit records with /audit <code>. For a question, sign in with /as <lawyer> <matter>" if self.user else
+                  "  Nobody is signed in. Use /as <lawyer> <matter>")
+            return
+        user, matter, start, shown, stop = self.user, self.matter, time.perf_counter(), threading.Event(), threading.Event()
+
+        def show_sources(lines):
+            print(f"  Sources, after {time.perf_counter() - start:.1f} s:")
+            for x in lines:
+                what = f"document {x['document']}, {x['name']}" if x["kind"] == "matter" else x["name"]
+                how = describe(x["version"], x["author"], x["standing"], x["binding"]) if x["kind"] == "matter" else f"{x['standing']}: {'BINDING' if x['binding'] else 'not binding'}"
+                print(f"    {what}: {', '.join(x['clauses'])}. Dated {x['date'] or 'unknown'}, {how}")
+            print("  The answer is being written ...")
+            shown.set()
+
+        def ask():
+            return self.app.ask(user, matter, question, include_superseded=old, show=show_sources, stop=stop)
+        quote_only.wait = WAIT if meanwhile else 0
+        try:
+            if meanwhile:
+                asked = Future()
+
+                def answer():
+                    try:
+                        asked.set_result(ask())
+                    except Exception as e:
+                        asked.set_exception(e)
+                threading.Thread(target=answer, daemon=True).start()
+
+                def until_shown():
+                    while not (shown.wait(.05) or asked.done()):
+                        pass
+                self.wait(until_shown, stop)
+                if shown.is_set():              # refused at once: then there is no answer to interrupt
+                    meanwhile()
+                r = self.wait(asked.result, stop)
+            else:
+                r = self.wait(ask, stop)
+        except PermissionError as e:
+            print(f"  REFUSED: {e}")
+            if shown.is_set():
+                print("  The sources above were seen before that, and the log says so")
+        except Stopped:
+            print("  Stopped. The answer will not be shown. The sources above stay" if shown.is_set() else "  Stopped")
+        except Exception as e:
+            if not shown.is_set():
+                raise
+            print(f"  The model did not answer ({type(e).__name__}). The sources above stay")
+        else:
+            show(r)
+            print(f"  {time.perf_counter() - start:.1f} s")
+        finally:
+            quote_only.wait = 0
+
+    def command(self, cmd, rest):
         app, args = self.app, rest.split()
         if cmd == "/as":
             partner = args[:1] and (args[0] in PARTNERS or args[0] == RISK_PARTNER)
@@ -256,10 +369,12 @@ class Demo:
         elif cmd == "/log":
             for r in app.audit.records()[-15:]:
                 by = f", recorded by {r['by']}" if r.get("by") else ""
-                print(f"  {r['hash'][:12]} {r['outcome']:15} {r['user']} {' and '.join([r['matter'] or '', *r.get('others', [])])}{by}")
+                others = f"{' and not' if r['outcome'] == 'decided' else ' and'} {', '.join(r['others'])}" if r.get("others") else ""
+                request = f"  request {r['request']}" if r.get("request") else ""
+                print(f"  {r['hash'][:12]} {r['outcome']:15} {(r['user'] + ' ' + (r['matter'] or '')).strip()}{others}{by}{request}")
             print(f"  log unbroken: {app.audit.verify()}")
             warn(app)
-        elif cmd.startswith("/") and cmd not in ("/audit", "/compare", "/check", "/papers", "/old"):
+        elif cmd.startswith("/") and cmd not in ("/audit", "/compare", "/check", "/papers"):
             print(__doc__)
         elif not self.user:
             print("  Nobody is signed in. Use /as <lawyer> <matter>")
@@ -273,27 +388,28 @@ class Demo:
         elif cmd == "/check":
             why = app.check(self.user, self.matter, *(s.strip() for s in rest.split("|", 1)))
             print(f"  removed: {why}" if why else "  kept")
-        elif cmd == "/papers":
+        else:
             for d in app.papers(self.user, self.matter):
                 print(f"  document {d['number']}: {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")
-        else:
-            t = time.perf_counter()
-            show(app.ask(self.user, self.matter, rest if cmd == "/old" else line, include_superseded=cmd == "/old"))
-            print(f"  {time.perf_counter() - t:.1f} s")
 
 
 def main():
     a = options()
     if a.fresh:
         start_again(a)
-    demo = Demo(build(a))
+    sys.stdout.reconfigure(errors="replace")    # Chinese in a window or a file that cannot show it
+    loop(Demo(build(a)))
+
+
+def loop(demo, read=input):
     while True:
         try:
-            line = input(f"\n{demo.prompt()}")
+            if demo.do(read(f"\n{demo.prompt()}")):
+                break
         except EOFError:
             break
-        if demo.do(line):
-            break
+        except KeyboardInterrupt:
+            print("\n  Type /quit to stop")
 
 
 if __name__ == "__main__":

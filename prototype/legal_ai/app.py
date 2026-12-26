@@ -2,10 +2,12 @@
 import json
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
 from collections import Counter
+from concurrent.futures import Future, wait
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -34,6 +36,27 @@ TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter neve
 
 def clause_name(clause):
     return "no clause number" if not clause else clause if "para." in clause else f"clause {clause}"
+
+
+class Stopped(Exception):
+    """The lawyer stopped the question. The log says so."""
+
+
+def source_lines(hits):
+    """One entry for each paper or law, in the order of the search: its clauses, its date and whether it binds."""
+    out = {}
+    for c in hits:
+        law = c["kind"] == "authority"
+        name = (c["label"].strip(" []").removesuffix(f", {c['section']}") if law else c["doc"])
+        x = out.setdefault((law, c["cap"] if law else name), {
+            "kind": c["kind"], "name": name, "document": c.get("doc_no"), "clauses": [], "date": c["eff_from"],
+            "version": c.get("paper_version"), "author": c.get("author"),
+            "standing": standing(c) if not law else "invented case" if "SYNTHETIC" in name else "law" if name.startswith("Cap.") else "court judgment",
+            "binding": binding(c) if not law else name.startswith("Cap.")})
+        where = c["section"] if law else clause_name(c["clause"])
+        if where not in x["clauses"]:
+            x["clauses"].append(where)
+    return list(out.values())
 
 
 class App:
@@ -278,8 +301,30 @@ class App:
                 self._writing -= 1
                 self._model.notify_all()
 
+    @staticmethod
+    def _until_stopped(write, stop):
+        """The model cannot be interrupted, so it writes in its own thread. After a stop its answer goes nowhere, and a
+        withdrawal still waits until it is done."""
+        f = Future()
+
+        def run():
+            try:
+                f.set_result(write())
+            except BaseException as e:
+                f.set_exception(e)
+        threading.Thread(target=run, daemon=True).start()
+        while not wait([f], .05).done:
+            if stop.is_set():
+                raise Stopped()
+        if stop.is_set():
+            raise Stopped()
+        return f.result()
+
     # ---- the request --------------------------------------------------------------------------------------------
-    def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3):
+    def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3, show=None, stop=None):
+        """One matter for each request.
+        show(source_lines) is called before the model starts, after another access check and with its own log record.
+        stop is a threading.Event. When it is set, the request ends at once with Stopped, also while the model is writing."""
         fingerprint = self.key_folder.fingerprint
         who = {**self._names(user, matter), "q": fingerprint("question", question)}
         try:
@@ -292,19 +337,46 @@ class App:
         except PermissionError:
             self.audit.append(**who, outcome="denied")
             raise
+        if show:
+            who["request"] = secrets.token_hex(6)       # the same in the record of the sources and in the one of the answer
+
+        def sources(cited=()):
+            return [{**self._audit_source(c), "cited": c["id"] in cited} for c in hits]
+
+        def withheld():
+            return PermissionError(f"access of {user} to {matter} ended during the request; the answer was withheld")
+
+        def write():
+            with self._at_the_model():
+                with self._lock:
+                    go_on = allowed() and not (stop and stop.is_set())      # after the wait, so that no prompt of a withdrawn matter follows the clearing
+                return go_on, self.generate(question, hits, style) if go_on else None
 
         def allowed():                          # hold the lock. Access may have changed since the question was asked
             return self._may_open(user, matter) and self.store.blob_sha256(matter) == version and session == self._ended[user] \
                 and all(m in self._styles and self._style_fits(m, matter, user) for m in styles_used)
         try:
-            hits, kept, dropped = self.retrieve(matter, question, top_matter, top_authority, include_superseded), [], []
-            with self._at_the_model():
-                with self._lock:
-                    go_on = allowed()           # after the wait, so that no prompt of a withdrawn matter follows the clearing
-                if go_on:
-                    kept, dropped = verify(self.generate(question, hits, style), hits, self._laws_held())
+            hits = self.retrieve(matter, question, top_matter, top_authority, include_superseded)
+            if show:
+                with self._lock:                # the check and the record are one step. The screen comes after it, because it can be slow
+                    if not allowed():
+                        self.audit.append(**who, outcome="withheld", sources=sources())
+                        raise withheld()
+                    self.audit.append(**who, outcome="sources_shown", sources=sources())
+                show(source_lines(hits))
+            go_on, reply = self._until_stopped(write, stop) if stop else write()
+            kept, dropped = verify(reply, hits, self._laws_held()) if go_on else ([], [])
+        except Stopped:
+            self.audit.append(**who, outcome="stopped")
+            raise
+        except PermissionError:
+            raise
         except Exception as e:                  # the model is down, or the matter was erased a moment ago
-            self.audit.append(**who, outcome="error", error=type(e).__name__)
+            with self._lock:
+                gone = not allowed()
+                self.audit.append(**who, outcome="withheld" if gone else "error", error=type(e).__name__)
+            if gone:                            # an error about a missing key would tell that the matter was withdrawn
+                raise withheld() from None
             raise
 
         with self._lock:
@@ -313,13 +385,13 @@ class App:
             sealed = self.store.seal(matter, {"question": question, "answer": [{x: k[x] for x in ("text", "where", "quote")} for k in kept]}) if still_ok else None
             rec = self.audit.append(
                 **who, outcome="withheld" if not still_ok else "answered" if kept else "refused",
-                sources=[{**self._audit_source(c), "cited": c["id"] in cited} for c in hits], sealed=sealed, dropped=len(dropped),
+                sources=sources(cited), sealed=sealed, dropped=len(dropped),
                 state={"team": team, "model": self.model, "prompt": PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
                        "reranker": getattr(self.reranker, "model_name", None), "index": version, "law": self._law_sha,
                        "reader": reader, "old_drafts": include_superseded, "style": [fingerprint("matter", m) for m in styles_used],
                        "answer": fingerprint("answer", str([k["text"] for k in kept]))})
             if not still_ok:
-                raise PermissionError(f"access of {user} to {matter} ended during the request; the answer was withheld")
+                raise withheld()
         out = {"answer": kept or None, "audit_hash": rec["hash"], "hits": hits, "dropped": dropped,
                "warnings": sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
         return out if kept else {**out, "message": NO_ANSWER}
@@ -577,6 +649,7 @@ class App:
                     own.setdefault((c["doc_no"], c["clause"]), {})[self._passage(c)] = c
             may_open = self._leads(user, rec["matter"])
             notes = {self.key_folder.fingerprint("matter", m): m for m in self._styles}
+        rec["sources_seen"] = next((r["ts"] for r in self.audit.records() if rec.get("request") and r.get("request") == rec["request"] and r["outcome"] == "sources_shown"), None)
         rec["style_notes"] = [notes.get(fp, "withdrawn since") for fp in rec.get("state", {}).get("style", [])]
         for s in rec.get("sources", []):
             if s["kind"] == "authority":

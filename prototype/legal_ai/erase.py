@@ -17,22 +17,21 @@ def _pieces(text):
             yield from (cut, json.dumps(cut, ensure_ascii=False)[1:-1], json.dumps(cut)[1:-1])
 
 
-def traces(chunks, vecs, key=b""):
-    """Everything that could show that this matter was here: its key, names of papers, passages, their plain hashes and vectors."""
+def traces(chunks, vecs, sealed=(), key=b""):
+    """Everything that could show that this matter was here: its key, names of papers, passages, questions and answers, their plain
+    hashes, and vectors."""
     out = {key} if key else set()
+    for t in (t for s in sealed for t in (s["question"], *(a["text"] for a in s["answer"]))):
+        out |= {p.encode() for p in _pieces(t)} | {sha(t).encode()}
     for c in chunks:
         texts = [c["note"]] if "note" in c else [c["text"], c["parent"]]
         label = c.get("label", "")
         for t in texts:
-            out |= {p.encode() for p in _pieces(t[len(label):])} | {sha(t).encode()}
+            out |= {p.encode() for p in _pieces(t[len(label):])} | {sha(t).encode(), sha(t[len(label):]).encode()}
         title = re.search(r"Document: (.+?)(?:, (?:clause|\w+, para\.)|\] $)", label)
         for name in filter(None, (c.get("doc"), title and title[1])):       # a short name could be part of any random text
             out.add((name if len(name) >= 8 else f'"{name}"').encode())
     return out | {v.tobytes() for v in vecs if v.any()}
-
-
-def HASHES(needles):
-    return {n for n in needles if re.fullmatch(rb"[0-9a-f]{64}", n)}
 
 
 def search(places, matter, needles, own):
@@ -49,8 +48,7 @@ def search(places, matter, needles, own):
             elif p.stat().st_size:
                 with p.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:     # a cache can be large
                     keep = own.get(p.name)
-                    here = needles - HASHES(needles) if p.name == "audit.jsonl" else needles        # the log still has plain hashes (F5)
-                    if any(data.find(n) >= 0 for n in here) or number.search(keep(data[:]) if keep else data):
+                    if any(data.find(n) >= 0 for n in needles) or number.search(keep(data[:]) if keep else data):
                         found.append(f"{place.name}/{name}")
     return looked, found
 
@@ -70,6 +68,7 @@ def certificate(matter, line, r):
              f"- its key, and the master key that locked it. A new master key now locks the keys of {many(r['others'], 'other matter')}.",
              "  Backups from before this time cannot be opened any more",
              f"- its encrypted files: {many(line['papers'], 'paper')} in {many(line['passages'], 'passage')}, and {many(line['style_notes'], 'style note')} learned from it",
+             f"- {many(line['questions'], 'sealed question')} with the answers",
              f"- its search index and its vectors, in memory and in the cache; {server}", "",
              f"Search afterwards: {many(r['looked'], 'file')} in the run folder, the key folder and the cache, and the open files of {many(r['others'], 'other matter')}."
              + ("" if r["traces"] else " Only for the matter number, because the text could no longer be read.")]

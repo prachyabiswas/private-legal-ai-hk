@@ -1,4 +1,4 @@
-"""Hash-chained audit log. Stores ids, hashes and metadata only, never client text or client file names (R2 + R4)."""
+"""Hash-chained audit log. Stores numbers, keyed fingerprints and metadata only, never client text or client file names (R2 + R4)."""
 import hashlib
 import json
 import threading

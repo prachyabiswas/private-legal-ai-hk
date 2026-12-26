@@ -13,9 +13,10 @@ from . import erase
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import Gate, Withdrawn, number
-from .ingest import norm
+from .ingest import make_chunks, norm
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
-from .verify import binding, standing, verify
+from .seed import reader_version
+from .verify import binding, body, standing, verify
 
 PROMPT_VERSION = "v4"
 NO_ANSWER = "No verifiable source found. I cannot answer this."
@@ -27,6 +28,10 @@ TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter neve
     "emp": "Employment: separate statutory entitlements from contractual terms.",
     "ip": "IP: separate registered rights, licence terms and procedural deadlines.",
 }
+
+
+def clause_name(clause):
+    return "no clause number" if not clause else clause if "para." in clause else f"clause {clause}"
 
 
 class App:
@@ -112,7 +117,12 @@ class App:
         with self._lock:
             self.intake(matter)         # it may have been withdrawn in the meantime
             self.store.create(matter)
-            self.store.save(matter, chunks, vecs, made=made)
+            # Each paper has a number for the log, where its name may not stand. It keeps the number, also if others come or go.
+            numbers = (self.store.try_load(matter) or {}).get("numbers", {})
+            for c in chunks:
+                numbers.setdefault(c["doc"], len(numbers) + 1)
+            chunks = [{**c, "doc_no": numbers[c["doc"]]} for c in chunks]
+            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version())
             self.gate.add_matter(matter, team)
             self._forget(matter)
             self._save()
@@ -141,7 +151,7 @@ class App:
         with self._lock:
             self.intake(matter)
             self.store.create(matter)
-            self.store.save(matter, [{"matter": matter, "note": note}], np.zeros((0, 1), np.float32), "style", made)
+            self.store.save(matter, [{"matter": matter, "note": note}], np.zeros((0, 1), np.float32), "style", made=made)
             self._styles[matter] = team
             self._save()
             self.audit.append(user=approved_by, matter=matter, outcome="style_approved")
@@ -158,6 +168,7 @@ class App:
                 m = self.store.load(matter)
                 keep = [i for i, c in enumerate(m["chunks"]) if include_superseded or not c["superseded"]]
                 self._index[key] = CachedIndex([m["chunks"][i] for i in keep], m["vecs"][keep])
+                self._index[key].reader = m["reader"]
             return self._index[key]
 
     def _law_index(self):
@@ -195,7 +206,7 @@ class App:
             for c in self.store.load(matter)["chunks"]:
                 first.setdefault(c["doc"], c)
             self.audit.append(user=user, matter=matter, outcome="listed")
-        return [{"doc": d, "version": c.get("paper_version"), "date": c["eff_from"], "author": c.get("author"),
+        return [{"number": c["doc_no"], "doc": d, "version": c.get("paper_version"), "date": c["eff_from"], "author": c.get("author"),
                  "standing": standing(c), "binding": binding(c)} for d, c in first.items()]
 
     def retrieve(self, matter, question, top_matter=5, top_authority=3, include_superseded=False):
@@ -217,7 +228,7 @@ class App:
 
     def check(self, user, matter, text, quote):
         """Puts one claim through the citation check, against every passage that holds the quote. None if it passes, or the reason."""
-        who = {"user": user, "matter": matter, "q": sha(f"{text}|{quote}")}
+        who = {"user": user, "matter": matter, "q": self.key_folder.fingerprint("claim", f"{text}|{quote}")}
         with self._lock:
             try:
                 self.gate.check(user, matter)
@@ -239,13 +250,14 @@ class App:
 
     # ---- the request --------------------------------------------------------------------------------------------
     def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3):
-        who = {"user": user, "matter": matter, "q": sha(question)}
+        fingerprint = self.key_folder.fingerprint
+        who = {"user": user, "matter": matter, "q": fingerprint("question", question)}
         try:
             with self._lock:
                 self.gate.check(user, matter)   # one matter per request: no cross-matter or aggregate questions
                 team, version = self.gate.users[user]["team"], self.store.blob_sha256(matter)
                 style, styles_used = self._style_for(team, matter)
-                self._matter_index(matter, include_superseded)
+                reader = self._matter_index(matter, include_superseded).reader
         except PermissionError:
             self.audit.append(**who, outcome="denied")
             raise
@@ -262,28 +274,29 @@ class App:
                 self.gate.check(user, matter)
             except PermissionError:
                 still_ok = False
+            cited = {k["chunk"] for k in kept} if still_ok else set()
+            sealed = self.store.seal(matter, {"question": question, "answer": [{x: k[x] for x in ("text", "where", "quote")} for k in kept]}) if still_ok else None
             rec = self.audit.append(
                 **who, outcome="withheld" if not still_ok else "answered" if kept else "refused",
-                sources=[self._audit_source(c) for c in hits], cited=[self._audit_id(k["chunk"]) for k in kept] if still_ok else [],
-                dropped=len(dropped),
+                sources=[{**self._audit_source(c), "cited": c["id"] in cited} for c in hits], sealed=sealed, dropped=len(dropped),
                 state={"team": team, "model": self.model, "prompt": PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
                        "reranker": getattr(self.reranker, "model_name", None), "index": version, "law": self._law_sha,
-                       "old_drafts": include_superseded, "style": [sha(m) for m in styles_used],
-                       "answer": sha(str([k["text"] for k in kept]))})
+                       "reader": reader, "old_drafts": include_superseded, "style": [fingerprint("matter", m) for m in styles_used],
+                       "answer": fingerprint("answer", str([k["text"] for k in kept]))})
             if not still_ok:
                 raise PermissionError(f"access of {user} to {matter} ended during the request; the answer was withheld")
         out = {"answer": kept or None, "audit_hash": rec["hash"], "hits": hits, "dropped": dropped,
                "warnings": sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
         return out if kept else {**out, "message": NO_ANSWER}
 
-    @staticmethod
-    def _audit_id(chunk_id):
-        """Public law is named in the log. A client passage is a hash, because file names can carry client names."""
-        return chunk_id if chunk_id.startswith("PUBLIC-") else sha(chunk_id)[:24]
+    def _passage(self, c):
+        """The fingerprint of a passage, without our label: it holds the name of the paper, and the firm may have renamed its file."""
+        return self.key_folder.fingerprint("passage", body(c))
 
     def _audit_source(self, c):
-        return {"chunk": self._audit_id(c["id"]), "sha": sha(c["parent"]), "kind": c["kind"], "version": c["eff_from"],
-                "superseded": c["superseded"], "flagged": c["flagged"]}
+        """Public law is named in the log. A client paper has only its number, because file names can carry client names."""
+        which = {"chunk": c["id"]} if c["kind"] == "authority" else {"document": c["doc_no"], "clause": c["clause"]}
+        return {**which, "fp": self._passage(c), "kind": c["kind"], "version": c["eff_from"], "superseded": c["superseded"], "flagged": c["flagged"]}
 
     # ---- changes ------------------------------------------------------------------------------------------------
     def grant(self, user, matter):
@@ -327,9 +340,10 @@ class App:
         start = time.perf_counter()
         papers, style = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style"))
         chunks = papers["chunks"] + style["chunks"]
-        needles = erase.traces(chunks, papers["vecs"], self.store.key_of(matter))
+        sealed = self.store.sealed(matter) if matter in self.store.matters() else []
+        needles = erase.traces(chunks, papers["vecs"], sealed, self.store.key_of(matter))
         self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "papers": len({c["doc"] for c in papers["chunks"]}),
-                                    "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"])})
+                                    "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"]), "questions": len(sealed)})
         self._styles.pop(matter, None)
         self._save()                            # from here on it is withdrawn, also if the computer stops now
         self._forget(matter)
@@ -419,17 +433,67 @@ class App:
             raise ValueError("this matter was not withdrawn")
         return (self.root / "certificates" / f"{name}.txt").read_text(encoding="utf-8")
 
-    def reconstruct(self, record_hash):
-        """What a partner sees later. Each source is checked against the text still held in the office."""
-        rec = self.audit.reconstruct(record_hash)
+    # ---- what a partner sees later ---------------------------------------------------------------------------------
+    def reconstruct(self, code, user=None):
+        """One request as it was. Each source is checked against the text still held in the office. After a withdrawal the
+        document number, clause, date and fingerprint of a client passage stay. Names of papers only for who may open the matter."""
+        rec = self.audit.reconstruct(code)
         with self._lock:
-            held = {c["id"]: c for c in self.authority["chunks"]}
-            if not rec["matter_revoked"] and rec["matter"] in self.gate.team_of:
-                held.update({self._audit_id(c["id"]): c for c in self.store.load(rec["matter"])["chunks"]})
+            law, own = {c["id"]: c for c in self.authority["chunks"]}, {}
+            if rec["matter"] in self.gate.team_of:
+                for c in {c["pid"]: c for c in self.store.load(rec["matter"])["chunks"]}.values():
+                    own.setdefault((c["doc_no"], c["clause"]), {})[self._passage(c)] = c
+            may_open = self._may_open(user, rec["matter"])
         for s in rec.get("sources", []):
-            c = held.get(s["chunk"])
-            s["check"] = "erased" if c is None and rec["matter_revoked"] else "missing" if c is None else \
-                "text unchanged" if sha(c["parent"]) == s["sha"] else "TEXT CHANGED"
-            if c:
-                s["name"] = c["id"]
+            if s["kind"] == "authority":
+                c = law.get(s["chunk"])
+                held = {self._passage(c): c} if c else {}
+            else:
+                held = own.get((s["document"], s["clause"]), {})
+            s["check"] = "text unchanged" if s["fp"] in held else "TEXT CHANGED" if held else \
+                "erased" if rec["matter_revoked"] and s["kind"] != "authority" else "missing"
+            if s["fp"] in held and (s["kind"] == "authority" or may_open):
+                s["name"] = held[s["fp"]]["id" if s["kind"] == "authority" else "doc"]
         return rec
+
+    def _may_open(self, user, matter):
+        try:
+            self.gate.check(user, matter)
+            return True
+        except PermissionError:
+            return False
+
+    def open_sealed(self, user, code):
+        """The question and the answer of an earlier request, for who may open the matter now. After a withdrawal for nobody."""
+        rec = self.audit.reconstruct(code)
+        who = {"user": user, "matter": rec["matter"], "of": rec["hash"][:24]}
+        with self._lock:
+            if not self._may_open(user, rec["matter"]):
+                self.audit.append(**who, outcome="denied")
+                raise PermissionError(f"{user} may not open {rec['matter']}")
+            found = [s for s in self.store.sealed(rec["matter"]) if s["id"] == rec.get("sealed")]
+            if not found:
+                raise KeyError("this request has no sealed question")
+            self.audit.append(**who, outcome="opened")
+        return {k: found[0][k] for k in ("question", "answer")}
+
+    def compare(self, user, code, text):
+        """Is this the text that was read then? `text` comes from the firm's own copy of a paper. It is a match if every passage
+        that was read from that paper is in it. Works after a withdrawal, because the fingerprints and their key stay."""
+        rec = self.audit.reconstruct(code)
+        who = {"user": user, "matter": rec["matter"], "of": rec["hash"][:24]}
+        with self._lock:
+            withdrawn = rec["matter"] in self.gate.withdrawn        # then nobody has access, and any lawyer of the firm may compare
+            if not (user in self.gate.users if withdrawn else self._may_open(user, rec["matter"])):
+                self.audit.append(**who, outcome="denied")
+                raise PermissionError(f"{user} may not compare papers of {rec['matter']}")
+            here = {self._passage(c) for c in make_chunks("compare", "file", text)}
+            papers = {}
+            for s in rec.get("sources", []):
+                if s["kind"] != "authority":
+                    d = papers.setdefault(s["document"], {"document": s["document"], "same": [], "different": []})
+                    d["same" if s["fp"] in here else "different"].append(clause_name(s["clause"]))
+            found = [d for d in papers.values() if d["same"]]
+            match = any(not d["different"] for d in found)
+            self.audit.append(**who, outcome="compared", match=match)
+        return {"match": match, "same_reader": rec.get("state", {}).get("reader") == reader_version(), "documents": found}

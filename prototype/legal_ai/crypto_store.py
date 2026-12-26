@@ -5,6 +5,7 @@ key folder. A withdrawal makes a new master key, locks the other keys with it an
 folder from before the withdrawal opens nothing any more."""
 import base64
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -101,6 +102,14 @@ class KeyFolder:
         except OSError:
             self._lock.close()
             raise FolderInUse(f"another program is using the key folder {self.folder}. Close it first") from None
+        secret = self.folder / "fingerprint.key"    # stays after a withdrawal, so that the firm can still compare its own file
+        if not secret.exists():
+            write_whole(secret, secrets.token_bytes(32))
+        self._secret = secret.read_bytes()
+
+    def fingerprint(self, kind, text):
+        """Stands for a text in the log. Without the key nobody can test a guess, as they could with a plain hash."""
+        return hmac.new(self._secret, f"{kind}\0{text}".encode(), hashlib.sha256).hexdigest()
 
     def close(self):
         self._lock.close()
@@ -189,10 +198,10 @@ class MatterStore:
     def _file(self, matter, part):
         return self.data / f"{matter}{part and '.' + part}.enc"
 
-    def save(self, matter, chunks, vecs, part="", made=None):
-        """`part` keeps the style note apart from the papers. `made` says what the passages were made from (seed.py)."""
+    def save(self, matter, chunks, vecs, part="", **more):
+        """`part` keeps the style note apart from the papers. `more` is saved with them, such as what they were made from."""
         vecs = np.asarray(vecs, dtype=np.float32)
-        blob = json.dumps({"chunks": chunks, "shape": vecs.shape, "vecs": base64.b64encode(vecs.tobytes()).decode(), "made": made},
+        blob = json.dumps({"chunks": chunks, "shape": vecs.shape, "vecs": base64.b64encode(vecs.tobytes()).decode(), **more},
                           ensure_ascii=False).encode()
         write_whole(self._file(matter, part), self._fernet(matter).encrypt(blob))
 
@@ -208,6 +217,24 @@ class MatterStore:
             return self.load(matter, part)
         except (KeyError, FileNotFoundError, InvalidToken):
             return None
+
+    def seal(self, matter, what):
+        """Adds one question with its answer, under the key of the matter. Returns its number for the log."""
+        number = secrets.token_hex(8)
+        token = self._fernet(matter).encrypt(json.dumps({"id": number, **what}, ensure_ascii=False).encode())
+        with self._file(matter, "asked").open("ab") as f:
+            f.write(b"\n" + token + b"\n")          # the first line break ends a line that was cut off by a stop
+        return number
+
+    def sealed(self, matter):
+        f, out = self._fernet(matter), []
+        path = self._file(matter, "asked")
+        for line in path.read_bytes().split() if path.exists() else []:
+            try:
+                out.append(json.loads(f.decrypt(line)))
+            except InvalidToken:                    # cut off by a stop
+                pass
+        return out
 
     def blob_sha256(self, matter):
         p = self.data / f"{matter}.enc"
@@ -234,5 +261,5 @@ class MatterStore:
         copy = MatterStore(folder, self.key_folder)
         for p in copy.data.glob("*.enc"):
             matter, _, part = p.stem.partition(".")
-            copy.load(matter, part)
+            copy.sealed(matter) if part == "asked" else copy.load(matter, part)
         return len(copy.matters())

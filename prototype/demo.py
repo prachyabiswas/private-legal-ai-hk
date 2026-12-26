@@ -14,6 +14,7 @@ Then type a question, or a command:
   /revoke M-2025-014          the client withdraws the matter: shows the deletion certificate
   /backup <new folder>        copy the run folder, without the keys. Start with --run-dir <folder> to use it
   /audit <first characters>   reconstruct an earlier request
+  /compare <code> <file>      is the firm's own copy of a paper the text that was read then?
   /who   /log   /help   /quit
 """
 import argparse
@@ -23,11 +24,11 @@ import sys
 import time
 from pathlib import Path
 
-from legal_ai.app import App
+from legal_ai.app import App, clause_name
 from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.llm import HOST, MODEL, forget, ollama_generate
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
-from legal_ai.seed import DiskCache, load_core
+from legal_ai.seed import DiskCache, load_core, read_doc
 
 
 STOP = set("what which who whom when where how is are was were the a an of in on to for and or under does do did can has have it this that".split())
@@ -97,14 +98,42 @@ def show(r):
     print(f"  audit: {r['audit_hash'][:12]}")
 
 
-def audit(app, h):
-    r = app.reconstruct(h)
+def audit(app, user, code):
+    r = app.reconstruct(code, user)
     st = r.get("state", {})
     print(f"  {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['ts']))}  {r['user']} on {r['matter']}: {r['outcome']}")
     print(f"  model {st.get('model')}, prompt {st.get('prompt')}, embedder {st.get('embedder')}, reranker {st.get('reranker')}, team {st.get('team')}")
+    print(f"  index version {str(st.get('index'))[:12]}, law version {str(st.get('law'))[:12]}, read with {st.get('reader')}")
     print(f"  log unbroken: {r['chain_valid']}, matter erased later: {r['matter_revoked']}")
     for s in r.get("sources", []):
-        print(f"    {'cited ' if s['chunk'] in r['cited'] else 'read  '}{s.get('name', s['chunk'])}  sha {s['sha'][:12]}  {s['check']}")
+        what = s["chunk"] if s["kind"] == "authority" else f"document {s['document']}, {clause_name(s['clause'])}{' (' + s['name'] + ')' if 'name' in s else ''}"
+        print(f"    {'cited ' if s['cited'] else 'read  '}{what}, dated {s['version'] or 'unknown'}, fingerprint {s['fp'][:12]}: {s['check']}")
+    if "q" in r:
+        print(f"  question: fingerprint {r['q'][:12]}")
+    if r.get("sealed") and r["matter_revoked"]:
+        print("  sealed question and answer: erased")
+    elif r.get("sealed"):
+        try:
+            sealed = app.open_sealed(user, code)
+            print(f"  sealed question: {sealed['question']}")
+            for c in sealed["answer"]:
+                print(f"  sealed answer: {c['text'][:300]}")
+        except PermissionError as e:
+            print(f"  sealed question and answer: {e}")
+
+
+def compare(app, user, code, file):
+    try:
+        text = read_doc(file.strip('"')).text
+    except Exception as e:                      # a broken PDF can raise anything. The message could hold the file name
+        print(f"  cannot read this file: {type(e).__name__}")
+        return
+    r = app.compare(user, code, text)
+    print("  MATCH: the text that was read then is in this file" if r["match"] else "  NO MATCH")
+    for d in r["documents"]:
+        print(f"    document {d['document']}: same text in {', '.join(d['same'])}" + (f"; DIFFERENT TEXT in {', '.join(d['different'])}" if d["different"] else ""))
+    if not r["match"] and not r["same_reader"]:
+        print("    Another version of the text reader was used then. It can read the same file slightly differently.")
 
 
 def options(argv=None):
@@ -151,13 +180,16 @@ def main():
             elif cmd == "/backup":
                 print(f"  backup made: {app.backup(rest)}" if rest else "  /backup <new folder>")
             elif cmd == "/audit":
-                audit(app, args[0])
+                audit(app, user, args[0])
+            elif cmd == "/compare":
+                code, _, file = rest.partition(" ")
+                compare(app, user, code, file.strip())
             elif cmd == "/check":
                 why = app.check(user, matter, *(s.strip() for s in rest.split("|", 1)))
                 print(f"  removed: {why}" if why else "  kept")
             elif cmd == "/papers":
                 for d in app.papers(user, matter):
-                    print(f"  {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")
+                    print(f"  document {d['number']}: {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")
             elif cmd == "/who":
                 for u, d in app.gate.users.items():
                     print(f"  {u:14} {d['team']:4} {', '.join(sorted(d['matters'])) or '-'}")

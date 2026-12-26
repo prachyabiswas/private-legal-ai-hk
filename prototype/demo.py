@@ -7,6 +7,7 @@ Then type a question, or a command:
   /as amy.wong M-2025-014     work as this lawyer on this matter
   /old <question>             the same, with superseded drafts included and marked
   /papers                     the papers of this matter: version, date, author and status
+  /check <claim> | <quote>    put a claim through the citation check: kept, or the reason why it is removed
   /move edward.tam dr         a lawyer changes team
   /grant edward.tam M-2025-022   open a matter to a lawyer (refused across a conflict)
   /leave edward.tam           a lawyer leaves the firm
@@ -34,7 +35,7 @@ def quote_only(question, hits, style=""):
     want, best = {t for t in tok(question) if t not in STOP}, (0.45, None)
     for i, h in enumerate(hits, 1):
         text, start = h["parent"][len(h["label"]):], 0
-        for m in re.finditer("$" if h.get("clause") and len(text) < 800 else r"[.;](?=\s+[A-Z(\d])|[。；]|$", text):
+        for m in re.finditer("$" if h.get("clause") and len(text) < 800 and not h["flagged"] else r"[.;](?=\s+[A-Z(\d])|[。；]|$", text):
             if m.end() - start < 40 and m.end() < len(text):
                 continue                        # a clause heading stays with the sentence after it
             s, start = text[start:m.end()].strip(), m.end()
@@ -122,6 +123,9 @@ def main():
                 print(f"  {args[0]} erased in {app.revoke(args[0]):.4f} s")
             elif cmd == "/audit":
                 audit(app, args[0])
+            elif cmd == "/check":
+                why = app.check(user, matter, *(s.strip() for s in rest.split("|", 1)))
+                print(f"  removed: {why}" if why else "  kept")
             elif cmd == "/papers":
                 for d in app.papers(user, matter):
                     print(f"  {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")

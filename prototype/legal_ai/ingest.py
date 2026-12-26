@@ -112,6 +112,8 @@ def chinese_int(s):
             total, digit = total + (1 if digit is None else digit) * last, None
         else:
             return None
+    if digit and last >= 100 and s[-2] not in "〇零":
+        return None                                 # 八千八 is 8,800 in speech and 8,008 on paper
     return total + (digit or 0)
 
 

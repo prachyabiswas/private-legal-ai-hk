@@ -7,6 +7,7 @@ import numpy as np
 from .audit import Audit, sha
 from .crypto_store import MatterStore
 from .gate import Gate
+from .ingest import norm
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .verify import binding, standing, verify
 
@@ -126,6 +127,28 @@ class App:
         # refuses instead of answering from an unrelated ordinance or case. Several of them take turns.
         per_cap = [best(law[c], top_authority, 12) for c in named if c in law]
         return hits + [h for rank in zip(*(p + [None] * (top_authority - len(p)) for p in per_cap)) for h in rank if h][:max(top_authority, len(per_cap))]
+
+    def check(self, user, matter, text, quote):
+        """Puts one claim through the citation check, against every passage that holds the quote. None if it passes, or the reason."""
+        who = {"user": user, "matter": matter, "q": sha(f"{text}|{quote}")}
+        with self._lock:
+            try:
+                self.gate.check(user, matter)
+            except PermissionError:
+                self.audit.append(**who, outcome="denied")
+                raise
+            q, seen = norm(quote), {}
+            for c in self._matter_index(matter, True).chunks + self.authority["chunks"]:
+                if q and q in c["parent"]:
+                    seen.setdefault(c["pid"], c)
+            self.audit.append(**who, outcome="checked")
+        why = "quote is not in the source"
+        for c in seen.values():
+            kept, dropped = verify({"claims": [{"text": text, "source": "S1", "quote": quote}]}, [c])
+            if kept:
+                return None
+            why = dropped[0]["why"]
+        return why
 
     # ---- the request --------------------------------------------------------------------------------------------
     def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3):

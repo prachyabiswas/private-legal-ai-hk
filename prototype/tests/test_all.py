@@ -19,7 +19,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 import demo
 from demo import quote_only
-from legal_ai.app import App
+from legal_ai.app import TEAM_STYLES, App
 from legal_ai.audit import sha
 from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder
 from legal_ai.gate import Withdrawn
@@ -155,6 +155,99 @@ def test_change_while_the_model_is_writing_withholds_the_answer(world, change):
     assert got == ["withheld"] and world.audit.records()[-1]["outcome"] == "withheld"
     if change == "revoke":
         assert not world._index            # nothing decrypted is left in memory
+
+
+# ---- a lawyer moves to another team (R2) --------------------------------------------------------------------------
+def while_writing(app, change, *question, **more):
+    """Runs `change` while the model is writing the answer. Returns the answer, or the error."""
+    started, go, got, generate = threading.Event(), threading.Event(), [], app.generate
+
+    def slow(q, s, style=""):
+        started.set(); assert go.wait(20)
+        return generate(q, s, style)
+
+    def run():
+        try:
+            got.append(app.ask(*question, **more))
+        except Exception as e:
+            got.append(e)
+    app.generate = slow
+    t = threading.Thread(target=run); t.start()
+    try:
+        assert started.wait(20)
+        change()
+    finally:
+        go.set(); t.join(); app.generate = generate
+    return got[0]
+
+
+def test_style_from_a_matter_against_the_lawyers_old_matter_is_left_out(world):
+    world.add_style("c_against", "dr", "Mark each pleaded fact.", "partner.dr")
+    world.add_style("c_fine", "dr", "Start each entry with the date.", "partner.dr")
+    world.gate.add_conflict("m_acme", "c_against")
+    world.move_team("alice", "dr"); world.grant("alice", "m_beta")
+    for app in (world, None):
+        app = app or restart(world)
+        app.generate = lambda q, s, style="": world.seen.update(style=style) or honest(q, s)
+        code = app.ask("alice", "m_beta", "delivery")["audit_hash"]
+        assert "Start each entry" in world.seen["style"] and "pleaded fact." not in world.seen["style"]
+        assert app.reconstruct(code)["style_notes"] == ["c_fine"]
+        app.ask("bob", "m_beta", "delivery")
+        assert "Mark each pleaded fact." in world.seen["style"]             # he never worked on the other side
+        world = app
+
+
+def test_the_next_prompt_after_a_move_holds_nothing_of_the_old_team(world):
+    prompts = []
+
+    def reply(messages, *a):
+        prompts.append(json.dumps(messages, ensure_ascii=False))
+        return '{"claims": []}'
+    world.generate = lambda q, s, style="": ollama_generate(q, s, style, ask=reply)
+    world.add_style("c_ma", "ma", "Write Clause, Risk, Recommendation.", "partner.ma")
+    world.add_style("c_dr", "dr", "Start each entry with the date.", "partner.dr")
+    question = "Is there a zebra warranty about litigation or a late delivery?"
+    old = [c["parent"][len(c["label"]):] for c in world.store.load("m_acme")["chunks"]] + ["Write Clause, Risk, Recommendation.", TEAM_STYLES["ma"], "m_acme", "c_ma"]
+    world.ask("alice", "m_acme", question, include_superseded=True)
+    assert "zebra" in prompts[0] and any(x in prompts[0] for x in old[:4]) and "Recommendation." in prompts[0]
+    world.move_team("alice", "dr"); world.grant("alice", "m_beta")
+    world.ask("alice", "m_beta", "Was the delivery late?"); world.ask("alice", "m_beta", question, include_superseded=True)
+    for p in prompts[1:]:
+        assert not [x for x in old if x in p]
+        assert "SECRET-BETA" in p and "Start each entry" in p and TEAM_STYLES["dr"] in p
+    assert "zebra" not in prompts[1]                                        # nor her earlier question
+
+
+def test_a_move_ends_the_session_also_if_the_lawyer_comes_back_at_once(world):
+    def there_and_back():
+        world.move_team("alice", "dr"); world.move_team("alice", "ma"); world.grant("alice", "m_acme")
+    assert isinstance(while_writing(world, there_and_back, "alice", "m_acme", Q), PermissionError)
+    assert world.audit.records()[-1]["outcome"] == "withheld"
+    assert world.ask("alice", "m_acme", Q)["answer"]                        # a new question is fine
+
+
+def test_a_move_to_a_team_that_does_not_exist_changes_nothing(world):
+    before, records = json.dumps(world.gate.dump()), len(world.audit.records())
+    for user, team in (("alice", "DR"), ("alice", ""), ("alice", "sales"), ("alice", "ma"), ("nobody", "dr")):
+        with pytest.raises(ValueError):
+            world.move_team(user, team)
+    assert json.dumps(world.gate.dump()) == before and len(world.audit.records()) == records
+    assert world.ask("alice", "m_acme", Q)["answer"]
+
+
+def test_the_demo_signs_a_lawyer_out_after_a_move(world, capsys):
+    d = demo.Demo(world); d.do("/as alice m_acme")
+    d.do("/move alice DR")
+    assert "no team" in capsys.readouterr().out and "alice @ m_acme" in d.prompt()
+    d.do("/move bob ma")
+    assert "alice @ m_acme" in d.prompt()                                   # somebody else moved
+    d.do("/move alice dr")
+    assert "signed out" in capsys.readouterr().out and "alice" not in d.prompt() and "m_acme" not in d.prompt()
+    for line in (Q, "/old " + Q, "/papers"):
+        records = len(world.audit.records()); d.do(line)
+        assert "/as" in capsys.readouterr().out and len(world.audit.records()) == records
+    d.do("/as bob m_beta"); d.do("/leave bob")
+    assert "bob" not in d.prompt()
 
 
 # ---- run folder and key folder ------------------------------------------------------------------------------------

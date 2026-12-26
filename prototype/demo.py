@@ -133,6 +133,7 @@ def audit(app, user, code):
     print(f"  model {st.get('model')}, prompt {st.get('prompt')}, embedder {st.get('embedder')}, reranker {st.get('reranker')}, team {st.get('team')}")
     print(f"  index version {str(st.get('index'))[:12]}, law version {str(st.get('law'))[:12]}, read with {st.get('reader')}")
     print(f"  log unbroken: {r['chain_valid']}, this record unchanged: {r['record_valid']}, matter erased later: {r['matter_revoked']}")
+    print(f"  style notes used: {', '.join(r['style_notes']) or 'none'}")
     for s in r.get("sources", []):
         what = s["chunk"] if s["kind"] == "authority" else f"document {s['document']}, {clause_name(s['clause'])}{' (' + s['name'] + ')' if 'name' in s else ''}"
         print(f"    {'cited ' if s['cited'] else 'read  '}{what}, dated {s['version'] or 'unknown'}, fingerprint {s['fp'][:12]}: {s['check']}")
@@ -182,69 +183,98 @@ def options(argv=None):
     return p.parse_args(argv)
 
 
-def main():
-    a = options()
-    if a.fresh:
-        start_again(a)
-    app = build(a)
-    user, matter = "amy.wong", "M-2025-014"
-    while True:
+class Demo:
+    """One screen: who is signed in, on which matter, and what each command does."""
+
+    def __init__(self, app):
+        self.app, self.user, self.matter = app, "amy.wong", "M-2025-014"
+
+    def prompt(self):
+        return f"{self.user} @ {self.matter}> " if self.user else "signed out> "
+
+    def sign_out(self, user):
+        if user == self.user:
+            self.user = self.matter = None
+            print(f"  {user} is signed out. Sign in with /as <lawyer> <matter>")
+
+    def do(self, line):
+        """Runs one line. True means stop."""
+        cmd, _, rest = line.strip().partition(" ")
         try:
-            line = input(f"\n{user} @ {matter}> ").strip()
-        except EOFError:
-            break
-        cmd, _, rest = line.partition(" ")
-        args = rest.split()
-        try:
-            if not line:
-                continue
             if cmd == "/quit":
-                break
-            elif cmd == "/as":
-                user, matter = args
-            elif cmd == "/move":
-                app.move_team(*args); print(f"  {args[0]} is now in {args[1]} and keeps no access to the old team's matters")
-            elif cmd == "/grant":
-                app.grant(*args); print(f"  {args[0]} may now open {args[1]}")
-            elif cmd == "/leave":
-                app.offboard(args[0]); print(f"  {args[0]} has no access")
-            elif cmd == "/revoke":
-                app.revoke(args[0]); print("  " + app.certificate(args[0]).replace("\n", "\n  "))
-                print(f"  new backup: {app.last_backup}. Older ones do not open any more" if app.last_backup else
-                      "  WARNING: no new backup was made, and older ones do not open any more. Use /backup <folder>")
-            elif cmd == "/backup":
-                print(f"  backup made: {app.backup(rest)}" if rest else "  /backup <new folder>")
-            elif cmd == "/audit":
-                audit(app, user, args[0])
-            elif cmd == "/compare":
-                code, _, file = rest.partition(" ")
-                compare(app, user, code, file.strip())
-            elif cmd == "/check":
-                why = app.check(user, matter, *(s.strip() for s in rest.split("|", 1)))
-                print(f"  removed: {why}" if why else "  kept")
-            elif cmd == "/papers":
-                for d in app.papers(user, matter):
-                    print(f"  document {d['number']}: {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")
-            elif cmd == "/who":
-                for u, d in app.gate.users.items():
-                    print(f"  {u:14} {d['team']:4} {', '.join(sorted(d['matters'])) or '-'}")
-            elif cmd == "/log":
-                for r in app.audit.records()[-15:]:
-                    print(f"  {r['hash'][:12]} {r['outcome']:15} {r['user']} {r['matter'] or ''}")
-                print(f"  log unbroken: {app.audit.verify()}")
-                warn(app)
-            elif cmd.startswith("/") and cmd != "/old":
-                print(__doc__)
-            else:
-                t = time.perf_counter()
-                show(app.ask(user, matter, rest if cmd == "/old" else line, include_superseded=cmd == "/old"))
-                print(f"  {time.perf_counter() - t:.1f} s")
+                return True
+            if cmd:
+                self.command(cmd, rest.strip(), line.strip())
         except PermissionError as e:
             print(f"  REFUSED: {e}")
         except (KeyError, ValueError, TypeError, IndexError) as e:
             print(f"  cannot do that: {e}")
         except OSError as e:
             print(f"  cannot do that: {type(e).__name__}")
+
+    def command(self, cmd, rest, line):
+        app, args = self.app, rest.split()
+        if cmd == "/as":
+            self.user, self.matter = args
+        elif cmd == "/move":
+            app.move_team(*args)
+            print(f"  {args[0]} is now in {args[1]} and keeps no access to the old team's matters")
+            self.sign_out(args[0])
+        elif cmd == "/grant":
+            app.grant(*args)
+            print(f"  {args[0]} may now open {args[1]}")
+        elif cmd == "/leave":
+            app.offboard(args[0])
+            print(f"  {args[0]} has no access")
+            self.sign_out(args[0])
+        elif cmd == "/revoke":
+            app.revoke(args[0])
+            print("  " + app.certificate(args[0]).replace("\n", "\n  "))
+            print(f"  new backup: {app.last_backup}. Older ones do not open any more" if app.last_backup else
+                  "  WARNING: no new backup was made, and older ones do not open any more. Use /backup <folder>")
+        elif cmd == "/backup":
+            print(f"  backup made: {app.backup(rest)}" if rest else "  /backup <new folder>")
+        elif cmd == "/who":
+            for u, d in app.gate.users.items():
+                print(f"  {u:14} {d['team']:4} {', '.join(sorted(d['matters'])) or '-'}")
+        elif cmd == "/log":
+            for r in app.audit.records()[-15:]:
+                print(f"  {r['hash'][:12]} {r['outcome']:15} {r['user']} {r['matter'] or ''}")
+            print(f"  log unbroken: {app.audit.verify()}")
+            warn(app)
+        elif cmd.startswith("/") and cmd not in ("/audit", "/compare", "/check", "/papers", "/old"):
+            print(__doc__)
+        elif not self.user:
+            print("  Nobody is signed in. Use /as <lawyer> <matter>")
+        elif cmd == "/audit":
+            audit(app, self.user, args[0])
+        elif cmd == "/compare":
+            code, _, file = rest.partition(" ")
+            compare(app, self.user, code, file.strip())
+        elif cmd == "/check":
+            why = app.check(self.user, self.matter, *(s.strip() for s in rest.split("|", 1)))
+            print(f"  removed: {why}" if why else "  kept")
+        elif cmd == "/papers":
+            for d in app.papers(self.user, self.matter):
+                print(f"  document {d['number']}: {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")
+        else:
+            t = time.perf_counter()
+            show(app.ask(self.user, self.matter, rest if cmd == "/old" else line, include_superseded=cmd == "/old"))
+            print(f"  {time.perf_counter() - t:.1f} s")
+
+
+def main():
+    a = options()
+    if a.fresh:
+        start_again(a)
+    demo = Demo(build(a))
+    while True:
+        try:
+            line = input(f"\n{demo.prompt()}")
+        except EOFError:
+            break
+        if demo.do(line):
+            break
 
 
 if __name__ == "__main__":

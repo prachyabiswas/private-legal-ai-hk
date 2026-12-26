@@ -5,6 +5,7 @@ import re
 import shutil
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +51,7 @@ class App:
         self.authority = {"chunks": [], "vecs": []}     # vecs: one array per added file
         self._law, self._law_sha = None, sha("")
         self._styles = {}               # closed matter -> team
+        self._ended = Counter()         # lawyer -> how many sessions were ended. An answer belongs to the session it was asked in
         self._seeded = []               # which first lists of lawyers were taken in
         try:
             state = self.key_folder.load()
@@ -187,12 +189,15 @@ class App:
         """Chapters and neutral citations in the library."""
         return {k for k in self._law_index() if k}
 
-    def _style_for(self, team, matter):
+    def _style_for(self, team, matter, user=None):
+        """No note from a matter that conflicts with this one, or with any matter that the lawyer has ever opened."""
         with self._lock:
-            used = [m for m, t in sorted(self._styles.items())
-                    if t == team and frozenset((m, matter)) not in self.gate.conflicts][-2:]
+            used = [m for m, t in sorted(self._styles.items()) if t == team and self._style_fits(m, matter, user)][-2:]
             notes = [self.store.load(m, "style")["chunks"][0]["note"] for m in used]
         return "\n".join([TEAM_STYLES.get(team, "")] + notes).strip(), used
+
+    def _style_fits(self, note_from, matter, user):
+        return not any(frozenset((note_from, m)) in self.gate.conflicts for m in {matter, *self.gate.history.get(user, ())})
 
     def papers(self, user, matter):
         """The version list of one matter: what each paper is, who wrote it and whether it binds."""
@@ -256,7 +261,8 @@ class App:
             with self._lock:
                 self.gate.check(user, matter)   # one matter per request: no cross-matter or aggregate questions
                 team, version = self.gate.users[user]["team"], self.store.blob_sha256(matter)
-                style, styles_used = self._style_for(team, matter)
+                style, styles_used = self._style_for(team, matter, user)
+                session = self._ended[user]
                 reader = self._matter_index(matter, include_superseded).reader
         except PermissionError:
             self.audit.append(**who, outcome="denied")
@@ -269,7 +275,8 @@ class App:
             raise
 
         with self._lock:                        # access may have changed while the model was writing
-            still_ok = self.store.blob_sha256(matter) == version and all(m in self._styles for m in styles_used)
+            still_ok = self.store.blob_sha256(matter) == version and session == self._ended[user] \
+                and all(m in self._styles and self._style_fits(m, matter, user) for m in styles_used)
             try:
                 self.gate.check(user, matter)
             except PermissionError:
@@ -311,14 +318,23 @@ class App:
             self.audit.append(user=user, matter=matter, outcome="granted")
 
     def move_team(self, user, team):
+        """The session ends at once, also if the lawyer comes back a moment later."""
         with self._lock:
+            if user not in self.gate.users:
+                raise ValueError("there is no lawyer with this name")
+            if team not in TEAM_STYLES:         # a wrong name would lock the lawyer out of every matter
+                raise ValueError(f"there is no team with this name. The teams are {', '.join(TEAM_STYLES)}")
+            if team == self.gate.users[user]["team"]:
+                raise ValueError(f"{user} is in {team} already")
             self.gate.move_team(user, team)
+            self._ended[user] += 1
             self._save()
             self.audit.append(user=user, matter=None, outcome="moved", team=team)
 
     def offboard(self, user):
         with self._lock:
             self.gate.offboard_user(user)
+            self._ended[user] += 1
             self._save()
             self.audit.append(user=user, matter=None, outcome="left_firm")
 
@@ -445,6 +461,8 @@ class App:
                 for c in {c["pid"]: c for c in self.store.load(rec["matter"])["chunks"]}.values():
                     own.setdefault((c["doc_no"], c["clause"]), {})[self._passage(c)] = c
             may_open = self._may_open(user, rec["matter"])
+            notes = {self.key_folder.fingerprint("matter", m): m for m in self._styles}
+        rec["style_notes"] = [notes.get(fp, "withdrawn since") for fp in rec.get("state", {}).get("style", [])]
         for s in rec.get("sources", []):
             if s["kind"] == "authority":
                 c = law.get(s["chunk"])

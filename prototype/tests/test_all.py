@@ -1,9 +1,11 @@
 """Tests for requirements R1 to R5. No network, no models. Run: python3 -m pytest -q"""
+import io
 import json
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from legal_ai.verify import verify
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dataset/tools"))
 from run_full_benchmark import Saved
+import select_model
 from select_model import pick
 
 ACME_EN = ("Share Purchase Agreement dated 12 March 2021 between Acme Holdings and the Buyer. "
@@ -425,6 +428,31 @@ def test_only_a_model_that_fits_on_the_graphics_card_wins_or_else_the_largest_sh
     result = lambda right: {"scores": {"system": {"answers": [right, 45]}}, "load": {"per_minute": 5}}
     checks = {"a": {"gpu": gpu_a}, "b": {"gpu": gpu_b}, "c": {"gpu": gpu_c}, "out": {"failed": "no JSON"}}
     assert pick({"a": result(44), "b": result(20), "c": result(30)}, checks) == winner
+
+
+def test_a_download_is_tried_again_until_it_works_and_a_model_on_disk_is_not_downloaded(monkeypatch, capsys):
+    disk, asked = {"b"}, []
+
+    def pull(model):
+        asked.append(model)
+        if len(asked) < 3:
+            raise OSError("no such host")
+        disk.add(model)
+    for name, fake in {"MODELS": ["a", "b", "c"], "on_disk": lambda: disk, "pull": pull, "answers": lambda: "0.40"}.items():
+        monkeypatch.setattr(select_model, name, fake)
+    select_model.download(nullcontext, wait=0)
+    assert asked == ["a", "a", "a", "c"] and disk == {"a", "b", "c"}
+    assert capsys.readouterr().out.count("no such host") == 2
+
+
+@pytest.mark.parametrize("last", [b"", b'{"status": "pul', b'{"error": "max retries exceeded"}\n'])
+def test_a_download_that_ends_early_is_not_taken_as_complete(monkeypatch, capsys, last):
+    lines = b'{"status": "pulling abc", "digest": "sha256:abc", "total": 3000000000, "completed": 1500000000}\n'
+    monkeypatch.setattr(select_model, "call", lambda *a, **k: io.BytesIO(lines + last))
+    with pytest.raises(select_model.BROKEN):
+        select_model.pull("some:model")
+    out = capsys.readouterr().out
+    assert "some:model" in out and "50% of 3.0 GB" in out
 
 
 def test_a_stopped_benchmark_goes_on_with_the_answers_it_has(tmp_path):

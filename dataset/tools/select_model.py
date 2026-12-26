@@ -4,7 +4,8 @@
   python tools/select_model.py --dry-run                             two minutes, with a pretended model server
 
 What it does:
-  1. downloads the embedder, the reranker and the models into --models-dir
+  1. downloads the embedder, the reranker and the models into --models-dir. If the connection drops, it tries that model
+     again until it is complete. A model that is complete on the disk is not downloaded again
   2. asks each model one question. A model that gives no valid answer, or that cuts a long prompt, is out
   3. runs all core questions with each model that is left
   4. only a model that fits fully on the graphics card can win, the others are there to compare. If none fits, only the
@@ -20,6 +21,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +30,7 @@ import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -38,6 +41,7 @@ from legal_ai.llm import NUM_CTX, SCHEMA, PromptTooLong, build_messages, chat, p
 MODELS = ["qwen3.5:4b", "qwen3.5:2b", "qwen2.5:7b-instruct"]
 EMBEDDER, RERANKER = "BAAI/bge-m3", "BAAI/bge-reranker-v2-m3"
 PARALLEL, PORT, CLOSE = 6, 11435, 2
+BROKEN = (OSError, HTTPException, ValueError)       # what a dropped connection looks like. ValueError: half a line of JSON
 HOST = f"http://127.0.0.1:{PORT}"
 SIMPLIFIED = set("们这来对时会国说为产务该约赔责证书买卖额违条让与从义应项据权")
 CLAUSE = {"parent": "9.2 Indemnity cap. The Sellers' total liability under the indemnities is capped at HK$41,250,000."}
@@ -86,7 +90,8 @@ class Server:
             sys.exit(f"Something else already answers at {HOST}. Close it and start again.")
         env = {**os.environ, "OLLAMA_HOST": f"127.0.0.1:{PORT}", "OLLAMA_MODELS": str(self.models_dir / "ollama"),
                "OLLAMA_CONTEXT_LENGTH": str(NUM_CTX), "OLLAMA_NUM_PARALLEL": str(PARALLEL), "OLLAMA_MAX_LOADED_MODELS": "1",
-               "OLLAMA_KEEP_ALIVE": "30m"}
+               "OLLAMA_KEEP_ALIVE": "30m",
+               "OLLAMA_NOPRUNE": "1"}               # or Ollama deletes unfinished downloads older than an hour at each start
         with self.log.open("a", encoding="utf-8") as log:
             self.process = subprocess.Popen([self.exe, "serve"], env=env, stdout=log, stderr=log)
         self.pid_file.write_text(str(self.process.pid))
@@ -104,7 +109,9 @@ class Server:
 
 class PretendServer:
     """For --dry-run: the first model is right and slow, the second is right and fast but does not fit on the graphics card,
-    the third gives no JSON. So the first one must win."""
+    the third gives no JSON. So the first one must win. The third is on the disk already. The first download fails twice."""
+    disk, drops = {MODELS[2]}, ["error", "cut"]
+
     def __init__(self, *_):
         pass
 
@@ -116,12 +123,20 @@ class PretendServer:
                 self.wfile.write(json.dumps(body).encode() + b"\n")
 
             def do_GET(self):
-                self.reply({"version": "pretended", "models": [{"name": m, "size": 1000, "size_vram": 999 if m == MODELS[1] else 1000} for m in MODELS]})
+                self.reply({"version": "pretended", "models": [{"name": m, "size": 1000, "size_vram": 999 if m == MODELS[1] else 1000} for m in MODELS if m in PretendServer.disk]})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path != "/api/chat":
-                    return self.reply({"status": "success"})
+                if self.path == "/api/pull":
+                    self.reply({"status": "pulling pretended", "digest": "sha256:pretended", "total": 3 * 10 ** 9, "completed": 10 ** 9})
+                    drop = PretendServer.drops.pop(0) if PretendServer.drops else None
+                    if not drop:
+                        PretendServer.disk.add(body["model"])
+                    if drop != "cut":
+                        self.wfile.write(json.dumps({"error": "pretended: no internet"} if drop else {"status": "success"}).encode() + b"\n")
+                    return
+                if body["model"] not in PretendServer.disk:
+                    return self.reply({"error": "model not found"}, 404)
                 text = body["messages"][-1]["content"]
                 if len(text) > 4 * NUM_CTX:
                     return self.reply({"error": "the request exceeds the available context size"}, 400)
@@ -141,17 +156,45 @@ class PretendServer:
         self.server.server_close()
 
 
+def on_disk():
+    """The models that are complete. Ollama lists a model only after all its files are downloaded and checked."""
+    with call("/api/tags") as r:
+        return {m["name"] for m in json.loads(r.read())["models"]}
+
+
 def pull(model):
+    """Downloads one model and prints how far it is. A model has one or two large files, the small ones are not shown."""
     last = None
     with call("/api/pull", {"model": model}, timeout=1800) as r:
         for line in r:
             s = json.loads(line)
             if "error" in s:
                 raise OSError(s["error"])
-            now = f"{s['status'][:20]} {s.get('completed', 0) * 10 // s['total'] * 10}%" if s.get("total") else s.get("status")
-            if now != last:
-                print(f"    {now}")
-                last = now
+            if s["status"] == "success":
+                return
+            if s.get("total", 0) > 10 ** 7:
+                now = f"file {s['digest'][7:19]}, {s.get('completed', 0) * 20 // s['total'] * 5}% of {s['total'] / 1e9:.1f} GB"
+                if now != last:
+                    print(f"    {model}: {now}", flush=True)
+                    last = now
+    raise OSError("the download ended early")
+
+
+def download(server, wait=30):
+    """Returns when all models are complete on the disk. A failed download is tried again, as many times as it takes."""
+    while True:
+        with server():
+            while answers():                        # if Ollama itself has stopped, it is started again
+                try:
+                    missing = [m for m in MODELS if m not in on_disk()]
+                    if not missing:
+                        return
+                    print(f"Downloading {missing[0]}", flush=True)
+                    pull(missing[0])
+                    print(f"    {missing[0]} is complete", flush=True)
+                except BROKEN as e:                 # without the web addresses, they are very long
+                    print(f"    The download stopped: {re.sub(r'https?://[^ ]+', '...', str(e))}\n    Next try in {wait} seconds", flush=True)
+                    time.sleep(wait)
 
 
 def six_together(model):
@@ -173,7 +216,6 @@ def check(model):
     """One question and one prompt that is too long. Returns what was measured, with `failed` if the model is out."""
     found = {"model": model, "ollama": answers()}
     try:
-        pull(model)
         raw = chat(build_messages("What is the indemnity cap?", [CLAUSE]), model, HOST, SCHEMA)
         try:
             claims = json.loads(raw)["claims"]
@@ -250,7 +292,7 @@ def run(a, model, out, server, env, extra):
 def summary(a, checks, results, winner=None, baseline=None):
     state = "finished" if baseline else "NOT finished. If nothing is running, start the same command again"
     md = [f"# Model selection and baseline{' (DRY RUN, the numbers mean nothing)' if a.dry_run else ''}", "",
-          f"{time.strftime('%Y-%m-%d %H:%M')}, {state}. Ollama {next((c['ollama'] for c in checks.values()), '?')}, {NUM_CTX} tokens, {PARALLEL} requests at once.", "",
+          f"{time.strftime('%Y-%m-%d %H:%M')}, {state}. Ollama {next((c['ollama'] for c in checks.values() if c), '?')}, {NUM_CTX} tokens, {PARALLEL} requests at once.", "",
           "| Model | Correct | English | Chinese | Answers per minute, six at once | Slowest 5% | On the graphics card | Six together | Not JSON | Simplified Chinese | Did not fit |",
           "| --- |" + " --- |" * 10]
     for m, c in checks.items():
@@ -331,7 +373,10 @@ def main():
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # stay awake until this program ends
     if on_battery():
         print("WARNING: the laptop runs on battery. That is much slower, and it may go to sleep. Plug it in.")
-    checks, results = {}, {}
+    checks, results = {m: {} for m in MODELS}, {}
+    summary(a, checks, results)
+    download(server, *[1] * a.dry_run)
+    print("All models are complete on the disk")
     for m in MODELS:                                # all checks first: problems show up while you are still here
         print(f"Checking {m}")
         kept = a.run_dir / "selection" / m.replace(":", "_") / "check.json"

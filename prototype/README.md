@@ -48,7 +48,7 @@ The script downloads three models and, if the connection drops, tries again unti
 | Folder | What is in it | Change it with |
 | --- | --- | --- |
 | `legal-ai-demo` in your home folder | Encrypted matters with their locked keys, the audit log and the deletion certificates | `--run-dir` |
-| `legal-ai-keys` in your home folder | The master key that opens the keys of the matters, the saved access of each lawyer and the withdrawn list | `--key-dir` |
+| `legal-ai-keys` in your home folder | The master key that opens the keys of the matters, the saved access of each lawyer, the conflicts and decisions, the withdrawn list, the key that signs the log and the end of each log | `--key-dir` |
 | `legal-ai-backup` in your home folder | A new backup after each withdrawal, without the master key | `--backup-dir` |
 | `cache` in this folder | Vectors of the public law, never of a client file | |
 
@@ -58,13 +58,16 @@ The next start goes on where the last one ended: a lawyer who moved stays in the
 
 **Backups.** `/backup <new folder>` copies the run folder. To use a backup, start with `--run-dir <that folder>` and the same key folder. A withdrawal makes a new master key and destroys the old one, so backups from before it open nothing any more. That is why a new backup is made right after each withdrawal.
 
+**The log.** Each record is signed with a key from the key folder, and the number of the last record is kept there. If someone cuts, changes or deletes the log, the next start says how many records are missing or changed. That warning stays. A power cut or a backup that is opened in its own folder is not an attack: the program says what happened and goes on.
+
 ## What to try in the demo
 
 | To see | Type |
 | --- | --- |
-| A normal question | `What is the current indemnity cap?` |
+| A normal question: first the sources, then the answer | `What is the current indemnity cap?` |
 | An old draft, marked as old | `/old What indemnity cap did the draft dated 3 March 2025 have?` |
-| A lawyer who changes team in the middle of a session | `/as edward.tam M-2025-014`, ask, `/move edward.tam dr`, ask again |
+| A lawyer who changes team while the answer is being written | `/as edward.tam M-2025-014`, then `/during /move edward.tam dr \| What is the current indemnity cap?` |
+| A conflict that is found later | `/conflict M-2025-014 M-2025-033`, ask as amy.wong, `/as risk.partner`, `/decide amy.wong M-2025-014`, ask again as amy.wong |
 | An invented judgment, quoted by paragraph | `What does [2024] HKCFI 91182 say about a figure in an earlier draft?` |
 | A law that does not exist | `What does Cap. 9999 say about phantom waivers?` |
 | The same lawyer asking for a matter that conflicts with his old one | `/grant edward.tam M-2025-021` |
@@ -74,10 +77,16 @@ The next start goes on where the last one ended: a lawyer who moved stays in the
 | Who wrote each paper, and what binds | `/papers` |
 | A claim of the other side, marked as theirs | `What does the opposing letter say about Clause 9.1?` |
 | The citation check on your own words | `/check Clause 9.1 caps it at HK$35 million. \| shall not exceed HK$35,000,000`, then change the clause or a digit |
-| The audit of a request, before and after the withdrawal | `/audit <code>` |
-| Whether the firm's own copy is the text that was read then | `/compare <code> <file>`, such as `../dataset/synthetic/matters/M-2025-014/spa_draft_v2.txt`, then `spa_draft_v1.txt` |
+| The audit of a request, before and after the withdrawal | `/as partner.ma`, `/audit <code>`. A lawyer is refused |
+| A log that was cut | `/quit`, delete the last line of `audit.jsonl` in `legal-ai-demo`, start again |
+| A model server that is off | start without `--llm none` and without Ollama: the sources stay and the demo stays open |
+| Whether the firm's own copy is the text that was read then, as partner.ma | `/compare <code> <file>`, such as `../dataset/synthetic/matters/M-2025-014/spa_draft_v2.txt`, then `spa_draft_v1.txt` |
 
-Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`.
+`/during <command> | <question>` asks the question and runs the command while the answer is being written. Without a model, the answer then takes three seconds.
+
+`/as partner.ma` works without a matter, and so do partner.dr, partner.emp, partner.ip and risk.partner. The demo records a withdrawal, a move, a grant and a conflict in the name of risk.partner. Only `/decide` needs `/as risk.partner`.
+
+Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`. Ctrl+C stops an answer, not the demo.
 
 ## Not built yet
 
@@ -87,18 +96,20 @@ Links between documents, one repair of a failed answer, page images beside a quo
 
 | | What the code does | Where |
 | --- | --- | --- |
-| R1 house style | A fixed template per team, plus style notes learned from closed matters. A partner approves each note, and amounts are refused. Notes are used only inside their team and never across a conflict | `App.add_style` |
-| R2 withdrawal | Each matter, and the style learned from it, has its own key, locked with a master key. Erasing makes a new master key for the other matters and destroys the old one, so older backups do not open. It removes access, key, data, the learned style and the copies in memory and in the cache. Then every file in the run folder, the key folder and the cache is searched for leftovers, and a deletion certificate is written. A withdrawn matter is never loaded again, also after a restart. A withdrawal that was cut off is finished at the next start. Access is checked before and after each answer, so an answer still being written when access ends is withheld. The gate remembers every matter a lawyer has opened, so a change of team cannot lead to the opposing side | `App.revoke`, `App.ask`, `gate.py`, `erase.py`, `crypto_store.py` |
+| R1 house style | A fixed template per team, plus style notes learned from closed matters. A partner approves each note, and amounts are refused. Notes are used only inside their team, and never from a matter that conflicts with any matter that the lawyer has ever opened | `App.add_style` |
+| R2 withdrawal | Each matter, and the style learned from it, has its own key, locked with a master key. Erasing makes a new master key for the other matters and destroys the old one, so older backups do not open. It removes access, key, data, the learned style and the copies in memory and in the cache. Then every file in the run folder, the key folder and the cache is searched for leftovers, and a deletion certificate is written. A withdrawn matter is never loaded again, also after a restart. A withdrawal that was cut off is finished at the next start. Access is checked before the search, the sources, the model and the answer, so an answer still being written when access ends is withheld. The gate remembers every matter a lawyer has opened, so a change of team cannot lead to the opposing side. A new conflict closes both matters to a lawyer who has opened both, until risk.partner decides. After a withdrawal the running answers finish, new questions wait, and the model is unloaded and loaded again. The certificate says whether that worked | `App.revoke`, `App.ask`, `App.add_conflict`, `App.decide`, `gate.py`, `erase.py`, `llm.forget`, `crypto_store.py` |
 | R3 offline | Everything talks to 127.0.0.1 only | `llm.py` |
-| R4 proof | The quote must be word for word in the source. Every amount, date, time limit and other number of a claim must be inside that same quote, compared by value in English and Chinese. Every law, case, section and clause it names must belong to the quoted source. The log is hash-chained and holds no client text or file names. For each passage it keeps the document number, clause, date and a keyed fingerprint, so a request can still be explained after a withdrawal. The question and the answer are sealed under the key of the matter and go with it | `verify.py`, `values.py`, `names.py`, `audit.py` |
+| R4 proof | The quote must be word for word in the source. Every amount, date, time limit and other number of a claim must be inside that same quote, compared by value in English and Chinese. Every law, case, section and clause it names must belong to the quoted source. The log is hash-chained and signed, and holds no client text or file names. Only risk.partner and the partner of the team open a record. For each passage it keeps the document number, clause, date and a keyed fingerprint, so a request can still be explained after a withdrawal. The question and the answer are sealed under the key of the matter and go with it | `verify.py`, `values.py`, `names.py`, `audit.py` |
 | R5 hostile files | White and tiny type in a PDF is set aside, and scans are straightened before OCR. Document text cannot leave its source block. Instructions in documents raise a warning. Dates come from the text and not the file. Old drafts are left out unless asked for, and then marked. Contracts are cut by clause. A version list says who wrote each paper: code puts "The other side says:" in front of the other side's claims, and only a signed or confirmed paper is shown as binding | `seed.py`, `ingest.py`, `llm.py` |
 
 ## Limits
 
 - The checks prove that a quote is real. They do not prove that the sentence around it reads the law correctly. A claim that says the opposite of its quote, such as "No notice is needed", passes.
-- An answer in memory when a matter is withdrawn is withheld, but the text stays in that request until the model stops (10 minutes at most, the request timeout).
-- A fingerprint in the log cannot be tested without the key in the key folder. A lawyer with access to the program can still test a guess with `/compare`, and each try is logged.
-- There is no partner role. Every user can see the record of a request, without names of papers. The sealed question and answer open only for a lawyer who may open the matter.
+- A withdrawal waits up to 5 minutes for the running answers. If one takes longer, or the model server does not confirm that it is empty, the certificate says that the server must be restarted. This was tested with a stand-in server, not yet with a real one.
+- An answer that is stopped with Ctrl+C is never shown, but the model writes it to the end.
+- A fingerprint in the log cannot be tested without the key in the key folder. A partner can still test a guess with `/compare`, and each try is logged.
+- There is no sign-in: anyone at the keyboard can use `/as partner.ma`. `/who` and `/log` are the view of the person who runs the demo and are open to every user. They show no client text.
+- The log cannot protect itself from someone who controls the key folder too. In a copy that was made by hand, nobody can tell whether later records are missing.
 - `/compare` needs the same version of the text reader. If another one was used then, it says so.
 - Users, teams and conflicts are in one file in the key folder. A real system needs sign-in, and the keys on a separate device with a second one as its backup: here, the key folder exists once, and without it nothing opens.
 - An overwritten file can leave traces on an SSD. This is another reason for a separate key device.

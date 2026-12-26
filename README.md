@@ -27,6 +27,7 @@ These pull against each other. A model trained on past matters gives good style,
 - **Code checks the citations, not another model.** The quote must be word for word in the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
 - **Who wrote a paper decides what it proves.** What the other side writes is shown as "The other side says", and only a signed or confirmed paper is shown as binding.
 - **Invisible text is set aside.** White or tiny type in a PDF never reaches the model, and the lawyer gets a warning.
+- **The sources come first.** The lawyer sees the papers and laws before the model starts to write, and the log keeps a record of that.
 - **A lawyer who changes sides stays out.** The gate remembers every matter that a lawyer has ever opened, so a move to another team does not open the opposing side's file.
 
 The [design note](docs/design-note.pdf) (four pages) has the reasons, the rejected options, the parts list (HK$220,396) and the memory and speed calculations.
@@ -35,12 +36,15 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 
 | Part | In the prototype |
 | --- | --- |
-| Access | Checked before and after each answer. The access of each lawyer and every matter that he or she ever opened are saved and are still there after a restart |
+| Access | Checked before the search, before the sources are shown, before the model starts and before the answer is shown. The access of each lawyer and every matter that he or she ever opened are saved and are still there after a restart |
+| Change of team | Ends the session at once and withholds an answer that is being written. Nothing of the old team is in the next prompt, and no style note from a matter against an old one |
+| A conflict found later | Closes both matters at once to every lawyer who has opened both, until the risk partner gives one back |
 | Withdrawal | One key per matter. The files, the index, the style notes and the sealed questions go with it. Every file is then searched for leftovers, and a deletion certificate is written. The matter stays closed for good, also after a restart |
 | Backups | Each withdrawal makes a new master key, so older backups do not open. A new backup is made at once |
+| Model server | After a withdrawal the model is unloaded and loaded again, because the server keeps the last prompts in its memory. Tested with a stand-in server only |
 | Citations | Exact quote, values, laws, cases and clauses checked by code |
 | Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
-| Audit | A chained log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal |
+| Audit | A signed log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal. Only the risk partner and the partner of the team can open a record. After a restart the program notices if the log was cut, changed or deleted |
 | Quarantine | Invisible text set aside. Scans are read if an OCR tool is installed |
 
 ### What is simpler than in the design
@@ -50,7 +54,7 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Practice packs learned from closed matters | A fixed template per team and approved style notes |
 | Qwen3.8-27B on vLLM | A small model on Ollama, Qwen2.5 7B unless you choose another |
 | Master key in a key device | Master key in its own folder on disk |
-| HR list and sign-in | Demo commands |
+| HR list and sign-in | Demo commands. Anyone at the keyboard can sign in as anyone |
 
 ### What is only in the design
 
@@ -77,16 +81,23 @@ In this mode the demo only quotes the best matching clause or sentence. The acce
 What is the current indemnity cap?
 /papers
 /as edward.tam M-2025-014
-/move edward.tam dr
+/during /move edward.tam dr | What is the current indemnity cap?
+/as edward.tam M-2025-014
 What is the current indemnity cap?
 /grant edward.tam M-2025-021
 /as amy.wong M-2025-014
+/conflict M-2025-014 M-2025-033
+What is the current indemnity cap?
+/as risk.partner
+/decide amy.wong M-2025-014
+/as amy.wong M-2025-014
 /revoke M-2025-014
 What is the current indemnity cap?
+/as partner.ma
 /log
 ```
 
-The first question gets a quote. `/papers` shows who wrote each paper and whether it binds. After the move and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
+The first question shows its sources and then a quote. `/papers` shows who wrote each paper and whether it binds. `/during` moves the lawyer while his answer is being written, so the answer is withheld. After the move, after the new conflict and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. To see the record of the first question, type `/audit` and the code that stood under its answer. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
 
 To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
@@ -94,9 +105,9 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 231 of 231 pass on Python 3.14 |
+| Automated tests | 281 of 281 pass on Python 3.14 |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
-| Withdrawal of a matter | 0.24 seconds without a model server, with the search for leftovers |
+| Withdrawal of a matter | about 0.2 seconds without a model server, with the search for leftovers |
 | Answer quality, citation accuracy and speed with a real model | **not measured yet** |
 
 The speed and memory figures in the design note are calculations, not measurements. The benchmark script that will measure them is ready: `dataset/tools/run_full_benchmark.py`.

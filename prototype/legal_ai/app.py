@@ -7,7 +7,7 @@ import numpy as np
 from .audit import Audit, sha
 from .crypto_store import MatterStore
 from .gate import Gate
-from .retrieve import CachedIndex, detect_authorities, search_cached
+from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .verify import verify
 
 PROMPT_VERSION = "v3"
@@ -102,7 +102,8 @@ class App:
             hits = search_cached(question, index, self.embedder, fetch if self.reranker else top)
             return self.reranker.rerank(question, hits, top) if self.reranker else hits
 
-        hits = best(self._matter_index(matter, include_superseded), top_matter, 20)
+        most = 3 * top_matter               # as much text as `top_matter` full passages: a clause is often short
+        hits = fill(best(self._matter_index(matter, include_superseded), most, max(20, most)), top_matter, 1500 * top_matter, most)
         law, named = self._law_index(), sorted(detect_authorities(question))
         if not named:
             return hits + best(law[None], top_authority, 12)

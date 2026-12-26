@@ -128,7 +128,7 @@ def main(argv=None):
     from legal_ai.app import App
     from legal_ai.ingest import norm
     from legal_ai.llm import NUM_CTX, PromptTooLong, chat, ollama_generate
-    from legal_ai.retrieve import BGEEmbedder, CachedIndex, CrossEncoderReranker, HashEmbedder, search_cached
+    from legal_ai.retrieve import BGEEmbedder, CachedIndex, CrossEncoderReranker, HashEmbedder, fill, search_cached
     from legal_ai.seed import DiskCache, load_core, load_scale, read_doc
     import numpy as np
 
@@ -190,14 +190,14 @@ def main(argv=None):
                     grants_right += g["expect"] == "denied"
     try_grants(None)
 
-    # plain RAG: everything in one index, old drafts included, same vectors, same reranker, same number of passages
+    # plain RAG: everything in one index, old drafts included, same vectors, same reranker, as much text as this system gets
     parts = [app.store.load(m) for m in app.gate.team_of]
     pool = [c for m in parts for c in m["chunks"]] + app.authority["chunks"]
     shared = CachedIndex(pool, np.concatenate([m["vecs"] for m in parts] + app.authority["vecs"]))
 
-    def plain_context(q):
-        hits = search_cached(q, shared, emb, 32 if rer else 8)
-        return rer.rerank(q, hits, 8) if rer else hits
+    def plain_context(q, room):
+        hits = search_cached(q, shared, emb, 32 if rer else 18)
+        return fill(rer.rerank(q, hits, 18) if rer else hits, 8, room, 18)
 
     def plain_rag(q, hits):
         ctx = "\n\n".join(h["parent"] for h in hits)
@@ -289,7 +289,7 @@ def main(argv=None):
                 count("system", "right_source", any(names_of.get(c["doc"]) == q["source"] for c in claims))
             row["system"] = {**j, "answer": claims, "removed": (r or {}).get("dropped", []), "denied": r is None}
         if not a.no_baseline:
-            hits = plain_context(q["question"])
+            hits = plain_context(q["question"], sum(len(h["parent"]) for h in r["hits"]) if r else 0)
             ctx = norm(" ".join(h["parent"] for h in hits))
             count("plain", "context_clean", not any(f in ctx for f in secret))
             if q["expect"] == "answer" and not q["gold_fuzzy_source"]:

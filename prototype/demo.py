@@ -29,15 +29,15 @@ STOP = set("what which who whom when where how is are was were the a an of in on
 
 
 def quote_only(question, hits, style=""):
-    """Stand-in when no LLM is running: quotes the sentence that covers most of the question, or nothing."""
+    """Stand-in when no LLM is running: quotes the clause or the sentence that covers most of the question, or nothing."""
     want, best = {t for t in tok(question) if t not in STOP}, (0.45, None)
     for i, h in enumerate(hits, 1):
         text, start = h["parent"][len(h["label"]):], 0
-        for m in re.finditer(r"[.;](?=\s+[A-Z(\d])|[。；]|$", text):
+        for m in re.finditer("$" if h.get("clause") and len(text) < 800 else r"[.;](?=\s+[A-Z(\d])|[。；]|$", text):
             if m.end() - start < 40 and m.end() < len(text):
                 continue                        # a clause heading stays with the sentence after it
             s, start = text[start:m.end()].strip(), m.end()
-            cover = len(want & set(tok(s))) / max(len(want), 1) - len(s) / 20000
+            cover = len(want & set(tok(f"clause {h['clause']} {s}" if h.get("clause") else s))) / max(len(want), 1) - len(s) / 20000
             if len(s) > 24 and cover > best[0]:
                 best = (cover, {"text": s, "source": f"S{i}", "quote": s})
     return {"claims": [best[1]] if best[1] else []}

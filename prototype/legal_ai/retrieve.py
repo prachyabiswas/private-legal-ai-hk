@@ -132,6 +132,18 @@ def rrf(rank_lists, k=60):
     return [i for i, _ in score.most_common()]
 
 
+def fill(hits, least, room, most):
+    """The first `least` passages, and more while their text fits in `room` characters. One clause can be very short."""
+    out = hits[:least]
+    used = sum(len(h["parent"]) for h in out)
+    for h in hits[least:most]:
+        used += len(h["parent"])
+        if used > room:
+            break
+        out.append(h)
+    return out
+
+
 def search_cached(question, index, embedder, top=5):
     """Best `top` DIFFERENT passages. Two hits in one passage would send the same text to the model twice."""
     if not index.chunks or top < 1:

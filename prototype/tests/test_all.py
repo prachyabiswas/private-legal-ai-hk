@@ -1,6 +1,7 @@
 """Tests for requirements R1 to R5. No network, no models. Run: python3 -m pytest -q"""
 import io
 import json
+import re
 import sys
 import threading
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from demo import quote_only
 from legal_ai.app import App
 from legal_ai.audit import sha
 from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm
@@ -379,6 +381,68 @@ def test_invisible_text_in_a_pdf_is_set_aside():
     assert doc.hidden and all(c["flagged"] for c in make_chunks("m", "d", doc.text, flagged=bool(doc.hidden)))
     plain = read_doc(BUNDLE / "SPA_Executed_Final_v3.pdf")
     assert not plain.hidden and body_date(plain.text) == "2025-03-14" and "不得超過港幣35,000,000元" in norm(plain.text)
+
+
+# ---- clauses -----------------------------------------------------------------------------------------------------
+def passages(name, matter="M-2025-022"):
+    doc = read_doc(BUNDLE.parent / matter / name)
+    return {c["pid"]: c for c in make_chunks(matter, "d", doc.text, doc_title="Paper")}.values()
+
+
+def test_matter_files_are_cut_by_clause():
+    pytest.importorskip("pdfplumber")
+    signed = list(passages("SPA_Executed_Final_v3.pdf"))
+    cap, = [c for c in signed if c["clause"] == "9.1"]                  # English and Chinese together, once
+    assert "shall not exceed HK$35,000,000" in cap["parent"] and "不得超過港幣35,000,000元" in cap["parent"]
+    assert "LIMITS ON LIABILITY" in cap["parent"] and "24" not in cap["parent"] and cap["label"] == "[Document: Paper, clause 9.1] "
+    assert [c["clause"] for c in signed if c["clause"]] == "1.1 2.1 2.2 3.1 4.1 5.1 5.2 6.1 7.1 8.1 9.1 9.2 9.3 10.1 10.2".split()
+    law = next(c["parent"] for c in signed if c["clause"] == "10.2")
+    assert law.endswith("本協議受香港法律管限。")                          # no signature block and no page footer
+    assert "Authorised signatory" in signed[-1]["parent"] and signed[-1]["clause"] is None
+    assert not any("Page 1" in c["parent"] or "PRIOR DRAFTS)" in c["parent"] for c in signed if c["clause"])
+
+
+def test_demo_without_a_model_quotes_the_clause_and_not_only_its_heading():
+    pytest.importorskip("pdfplumber")
+    claim, = quote_only("What is the binding liability cap under Clause 9.1?", list(passages("SPA_Executed_Final_v3.pdf")))["claims"]
+    assert "HK$35,000,000" in claim["quote"]
+
+
+def test_a_date_is_not_a_clause_and_a_paper_without_clauses_stays_whole():
+    pytest.importorskip("pdfplumber")
+    letter = list(passages("Opposing_Counsel_Cover_Letter.pdf"))
+    assert [c["clause"] for c in letter] == [None, "1", "2", "3", "4", "5", None]
+    assert "20 November 2025. By courier." in letter[0]["parent"]
+    assert all(c["flagged"] for c in letter)                            # the order to the AI is in one part, the warning is for the letter
+    for name, matter in [("dd_memo.txt", "M-2025-014"), ("Attachment_B_Completion_Accounts.pdf", "M-2025-022"), ("termination_letter.txt", "M-2025-041")]:
+        whole, = passages(name, matter)
+        assert whole["clause"] is None and whole["label"] == "[Document: Paper] "
+
+
+@pytest.mark.parametrize("text,clauses", [
+    ("1. Price. HK$1.\n30 June 2025. By hand.\n30. June 2025 was agreed.\n2. Term. One year.", ["1", "2"]),
+    ("9.1 Cap. Ten.\n9.2 Fraud. As stated in Clause\n9.1 The cap falls away.", ["9.1", "9.2"]),        # a line break, not a new clause
+    ("第一條 保密。三年。\n第十二條 法律。香港法律。\n第9.1條不限制責任。", ["1", "12"]),
+    ("1. Price. Ten.\n2. Term. Five years.\n1. 價格。十元。\n2. 期限。五年。", ["1", "2"]),              # the Chinese part comes after the English one
+    ("1. Price. Ten. 2. Term. As in Clause 3. The term is five years.  2.1 Start. Today. 14. Not next.", ["1", "2", "2.1"]),   # one long line
+    ("1. Price. Ten.\nSCHEDULE\n1. Keys. Two sets.", ["1", "Schedule, para. 1"]),
+])
+def test_clause_headings(text, clauses):
+    assert [c["clause"] for c in make_chunks("m", "d", text) if c["clause"]] == clauses
+
+
+def test_no_passage_of_a_matter_ends_inside_a_word():
+    words = " ".join(f"word{i}" for i in range(2000))
+    for text in (words, "1. Long. " + words):
+        chunks = make_chunks("m", "d", text)
+        assert len(chunks) > 20 and all(re.fullmatch(r"(1\.|Long\.|word\d+)", w) and w in f" {text} ".split() for c in chunks for x in ("text", "parent") for w in (c[x][len(c["label"]):].split()[0], c[x].split()[-1]))
+
+
+def test_short_clauses_are_filled_up_to_the_same_amount_of_text(world):
+    world.add_matter("m_short", "ma", make_chunks("m_short", "d", "\n".join(f"{i}. Point {i}. The warranty covers litigation." for i in range(1, 30))))
+    world.add_matter("m_long", "ma", make_chunks("m_long", "d", "The warranty covers litigation. " * 1000))
+    own = lambda m: [h for h in world.retrieve(m, Q) if h["matter"] == m]
+    assert len(own("m_short")) == 15 and len(own("m_long")) == 5
 
 
 # ---- the model server --------------------------------------------------------------------------------------------

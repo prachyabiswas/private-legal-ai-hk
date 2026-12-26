@@ -13,7 +13,7 @@ from .ingest import make_authority_chunks, make_chunks, make_judgment_chunks
 
 
 class Read(NamedTuple):
-    text: str           # what a reader can see
+    text: str           # what a reader can see. Pages of a PDF are separated by a form feed
     how: str
     hidden: str = ""    # what a reader cannot see: set aside, never sent to the model
 
@@ -45,7 +45,7 @@ def _read_pdf(path):
                 continue
             text.append(page.filter(_visible).extract_text())
             hidden.append(page.filter(lambda ch: ch.get("object_type") == "char" and not _visible(ch)).extract_text())
-    return Read("\n".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()))
+    return Read("\n\f".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()))
 
 
 def _open(path):

@@ -6,6 +6,7 @@ citation verifier never accepts it as a quote (see verify.py).
 """
 import re
 import unicodedata
+from collections import Counter
 
 INJECTION_PATTERNS = [
     r"ignore (all |any )?(previous|prior|above) (instructions|rules)",
@@ -44,6 +45,7 @@ DIV_HEAD_RE = re.compile(r"^(?:(?:Sub)?[Dd]ivision\s+\w+|第\s*\w+\s*(?:次)?分
 
 
 ZERO_WIDTH_RE = re.compile("[\u200b-\u200d\u2060\ufeff\u00ad]")       # characters nobody can see on the page
+CJK_RE = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 _CJK = "\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"
 CJK_GAP_RE = re.compile(rf"(?<=[{_CJK}])\s+|\s+(?=[{_CJK}])")             # a line break inside a Chinese sentence is not a space
 
@@ -85,22 +87,150 @@ def split(text, size, overlap):
     return out
 
 
-def _chunk(cid, pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged=False, **extra):
+def _chunk(cid, pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged=None, **extra):
     return {"id": cid, "pid": pid, "matter": matter, "doc": doc_id, "kind": kind, "label": label,
             "text": label + child, "parent": label + parent, "lang": lang_of(child), "eff_from": eff,
-            "superseded": superseded, "flagged": flagged or injection_flag(parent), **extra}
+            "superseded": superseded, "flagged": injection_flag(parent) if flagged is None else flagged, **extra}
+
+
+DIGIT_VALUE = {c: i for i, cs in enumerate(("〇零", "一壹", "二兩两貳", "三叁", "四肆", "五伍", "六陸", "七柒", "八捌", "九玖")) for c in cs}
+SMALL_UNIT = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000}
+
+
+def chinese_int(s):
+    """十九 -> 19, 二百一十四 -> 214, 二〇二五 -> 2025. Below 10,000 only. None if it cannot be read."""
+    if not any(c in SMALL_UNIT for c in s):
+        return int("".join(str(DIGIT_VALUE[c]) for c in s)) if s and all(c in DIGIT_VALUE for c in s) else None
+    total, digit, last = 0, None, 10 ** 4
+    for c in s:
+        if c in DIGIT_VALUE:
+            if digit:
+                return None                         # two digits in a row
+            digit = DIGIT_VALUE[c]
+        elif c in SMALL_UNIT and SMALL_UNIT[c] < last:
+            last = SMALL_UNIT[c]
+            total, digit = total + (1 if digit is None else digit) * last, None
+        else:
+            return None
+    return total + (digit or 0)
+
+
+_NUM = r"\d{1,3}(?:\.\d{1,3})*"
+CLAUSE_HEAD_RE = re.compile(
+    rf"^(?:(?:Clause|Section|Article|CLAUSE|SECTION|ARTICLE)\s+)?(?P<n>\d{{1,3}}(?:\.\d{{1,3}})+\.?|\d{{1,3}}\.)\s*(?!(?:{_MON})\b)(?=[A-Z\"'“‘(\[「\u4e00-\u9fff])"
+    rf"|^第\s*(?P<zh>{_NUM}|[{''.join(DIGIT_VALUE)}{''.join(SMALL_UNIT)}]+)\s*條(?=[\s.:。、]|$)")
+AFTER_BREAK_RE = re.compile(r"(?:\b(?:[Cc]lauses?|[Ss]ections?|[Aa]rticles?|[Pp]aragraphs?|[Nn]os?\.|and|or|to|of|under|in)|[,、第])$")
+SIGN_RE = re.compile(r"^(?:Signed (?:for|by|on|and)\b|SIGNED\b|Executed (?:by|as)\b|IN WITNESS WHEREOF|In witness whereof|Yours (?:faithfully|sincerely|truly)|_{5,}|簽署人|簽署:|此致)")
+SCHEDULE_RE = re.compile(r"^(?:SCHEDULE|Schedule|EXHIBIT|Exhibit|APPENDIX|Appendix|ANNEX|Annex|附表|附件)(?:\s*[A-Z0-9]{1,4})?$")
+
+
+def _without_running_lines(text):
+    """(text, lines) without the header and footer that a PDF repeats on its pages. They would cut a clause in two."""
+    pages = [[s for s in p.splitlines() if s.strip()] for p in text.split("\f")]
+    if len(pages) < 2:
+        return text, []
+    same, found = (lambda s: re.sub(r"\d+\s*$", "#", s.strip())), []
+    for at in (0, -1):
+        seen = Counter(same(p[at]) for p in pages if len(p) > 1)
+        for p in pages:
+            if len(p) > 1 and seen[same(p[at])] > 1:
+                line = p.pop(at)
+                if same(line) not in map(same, found):
+                    found.append(line)
+    return "\n".join("\n".join(p) for p in pages), found
+
+
+INSIDE_RE = re.compile(rf"(?:(?<=[.;:]\s)|(?<=\s\s))(?P<n>{_NUM})\.?\s+(?=[A-Z\"“])")
+
+
+def _next_inside(line, number):
+    """(place, number) of a clause that starts inside a line. Only the next number counts: after 9.2 that is 9.3, 9.2.1 or 10."""
+    parts = number.rpartition(" ")[2].split(".")
+    follows = {".".join([*parts[:i], str(int(parts[i]) + 1)]) for i in range(len(parts))}
+    follows |= {f"{n}.1" for n in follows} | {f"{'.'.join(parts)}.1"}
+    for m in INSIDE_RE.finditer(line):
+        if m["n"] in follows and not AFTER_BREAK_RE.search(line[max(0, m.start() - 20):m.start()].rstrip()):
+            return m.start(), number[:len(number) - len(number.rpartition(" ")[2])] + m["n"]
+    return None
+
+
+def clauses(text):
+    """[(number or None, text)] of a contract, or of a letter with numbered points. The part before the first clause and
+    the signatures have no number. A heading such as "9. LIMITS" goes with clause 9.1. The Chinese text of a clause goes
+    with the English one. Returns None if the paper has no clause numbers."""
+    text, running = _without_running_lines(text)
+    out, before, schedule = [[None, [*running]]], "", ""
+    for raw in text.splitlines():
+        line = unicodedata.normalize("NFKC", ZERO_WIDTH_RE.sub("", raw)).strip()
+        if not line:
+            continue
+        m = None if AFTER_BREAK_RE.search(before) else CLAUSE_HEAD_RE.match(line)
+        before = line
+        if m:
+            n = m["n"].rstrip(".") if m["n"] else m["zh"] if m["zh"][0].isdigit() else chinese_int(m["zh"])
+            out.append([f"{schedule}{n}", []])
+        elif SCHEDULE_RE.match(line):
+            schedule = f"{line.split()[0].capitalize()}{line[len(line.split()[0]):]}, para. "
+            out.append([None, []])
+        elif SIGN_RE.match(line) and out[-1][0]:
+            out.append([None, []])
+        while out[-1][0] and (cut := _next_inside(raw, out[-1][0])):       # some files hold a whole contract in one line
+            out[-1][1].append(raw[:cut[0]])
+            out.append([cut[1], []])
+            raw = raw[cut[0]:]
+        out[-1][1].append(raw)
+    if not any(n for n, _ in out):
+        return None
+    done, heading = [], []
+    for i, (n, lines) in enumerate(out):
+        whole = "\n".join(lines)
+        after = out[i + 1][0] if i + 1 < len(out) else None
+        if n and after and after.startswith(f"{n}.") and len(whole) < 120 and not re.search(r"[.。:;]\s*\S", re.sub(r"^\D{0,9}[\d.]+", "", whole)):
+            heading.append(whole)                   # only a title: the first sub-clause takes it
+            continue
+        whole, heading = "\n".join([*heading, whole]), []
+        twin = next((d for d in reversed(done) if n and d[0] == n), None)
+        if twin and lang_of(twin[1]) != lang_of(whole) and not twin[2]:
+            twin[1], twin[2] = f"{twin[1]}\n{whole}", True
+        elif whole.strip():
+            done.append([n, whole, False])
+    return [(n, t) for n, t, _ in done]
+
+
+def split_words(text, size, overlap):
+    """Like `split`, but no part starts or ends inside a word or a number."""
+    if size <= overlap:
+        raise ValueError("size must be greater than overlap")
+
+    def edge(i, low):
+        for j in range(i, low, -1):
+            if text[j - 1].isspace() or text[j].isspace() or CJK_RE.match(text[j - 1]) and CJK_RE.match(text[j]):
+                return j
+        return i                                    # one endless word
+    out, i = [], 0
+    while len(text) - i > size:
+        end = edge(i + size, i + size // 2)
+        out.append(text[i:end].strip())
+        i = edge(end - overlap, i)
+    return out + [text[i:].strip()]
 
 
 def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None, flagged=False):
-    """`flagged` marks every passage of a file that needs a warning, for example because it held invisible text."""
-    text = norm(text)
-    eff = body_date(text)
-    label = f"[Document: {doc_title}] " if doc_title else ""
-    chunks = []
-    for pi, parent in enumerate(split(text, 1500, 150)):
-        pid = f"{matter}-{doc_id}-p{pi}"
-        for ci, child in enumerate(split(parent, 400, 80)):
-            chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged))
+    """One passage for each clause, or for each 1,500 characters of a paper without clause numbers.
+    `flagged` marks every passage of a file that needs a warning, for example because it held invisible text."""
+    whole = norm(text)
+    if not whole:
+        return []
+    eff, flagged, chunks, pi = body_date(whole), flagged or injection_flag(whole), [], 0
+    for clause, block in clauses(text) or [(None, whole)]:
+        where = clause and (clause if "para." in clause else f"clause {clause}")
+        bits = [b for b in (doc_title and f"Document: {doc_title}", where) if b]
+        label = f"[{', '.join(bits)}] " if bits else ""
+        for parent in split_words(norm(block), 1500, 150):
+            pid = f"{matter}-{doc_id}-p{pi}"
+            pi += 1
+            for ci, child in enumerate(split_words(parent, 400, 80)):
+                chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged, clause=clause))
     return chunks
 
 

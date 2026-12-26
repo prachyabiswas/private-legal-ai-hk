@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import re
+import shutil
 import sys
 import threading
 import time
@@ -18,11 +19,12 @@ import demo
 from demo import quote_only
 from legal_ai.app import App
 from legal_ai.audit import sha
-from legal_ai.crypto_store import UnsafeFolder
+from legal_ai.crypto_store import FolderInUse, UnsafeFolder
+from legal_ai.gate import Withdrawn
 from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm
-from legal_ai.llm import PromptTooLong, build_messages, ollama_generate
+from legal_ai.llm import PromptTooLong, build_messages, forget, ollama_generate
 from legal_ai.retrieve import HashEmbedder, detect_chapters
-from legal_ai.seed import read_doc
+from legal_ai.seed import DiskCache, load_core, read_doc
 from legal_ai.values import missing
 from legal_ai.verify import verify
 
@@ -192,7 +194,7 @@ def test_revocation_erases_and_audit_survives(world):
     before = world.reconstruct(h)
     assert {s["check"] for s in before["sources"]} == {"text unchanged"} and not before["matter_revoked"]
     assert world.revoke("m_acme") < 15 * 60
-    assert not (world.store.data / "m_acme.enc").exists() and not (world.store.keys / "m_acme.key").exists()
+    assert not list(world.store.data.glob("m_acme*")) and "m_acme" not in world.store.matters()
     assert not world._index
     with pytest.raises(PermissionError):
         world.ask("alice", "m_acme", Q)
@@ -242,6 +244,246 @@ def test_audit_state_changes_when_the_law_text_changes(world, tmp_path):
     assert world.reconstruct(a)["state"]["law"] != other._law_sha
 
 
+# ---- the withdrawn list and saved access --------------------------------------------------------------------------
+class Stop(BaseException):
+    """The computer is switched off at this point: nothing after it runs."""
+
+
+def restart(app, **more):
+    app.close()
+    return App(app.root, app.keys, app.embedder, app.generate, **more)
+
+
+@pytest.fixture
+def firm(world):
+    """The same two matters, with lawyers, a conflict and a style note that were entered through the App."""
+    world.gate.users.clear(); world.gate.history.clear()
+    world.seed_access("test", [{"user": "alice", "team": "ma", "matters": ["m_acme"]}, {"user": "bob", "team": "dr", "matters": ["m_beta"]},
+                               {"user": "carl", "team": "ma", "matters": ["m_acme"]}], [["m_acme", "m_beta"]])
+    world.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner")
+    return world
+
+
+def test_withdrawn_matter_is_refused_after_a_restart(firm):
+    firm.ask("alice", "m_acme", Q)
+    firm.revoke("m_acme")
+    for app in (firm, restart(firm)):
+        for spelling in ("m_acme", "M_ACME ", "m-acme", "\uff4d_acme", "m_\u200bacme"):
+            before = len(app.audit.records())
+            with pytest.raises(Withdrawn):
+                app.add_matter(spelling, "ma", make_chunks("m_acme", "spa", ACME_EN))
+            with pytest.raises(Withdrawn):
+                app.add_style(spelling, "ma", "Name the buyer first.", "partner")
+            assert [(r["outcome"], r["matter"]) for r in app.audit.records()[before:]] == [("intake_refused", "m_acme")] * 2
+        with pytest.raises(PermissionError):
+            app.grant("alice", "m_acme")
+        with pytest.raises(PermissionError):
+            app.ask("alice", "m_acme", Q)
+        assert "m_acme" not in app.store.matters() and app.ask("bob", "m_beta", "delivery")["hits"]
+
+
+def test_lawyers_history_and_conflicts_are_still_there_after_a_restart(firm):
+    firm.move_team("alice", "dr"); firm.offboard("carl"); firm.revoke("m_acme")
+    app = restart(firm)
+    app.seed_access("test", [{"user": "alice", "team": "ma", "matters": []}, {"user": "carl", "team": "ma", "matters": []}])     # sent again at each start
+    assert app.gate.users["alice"] == {"team": "dr", "matters": set()} and "carl" not in app.gate.users
+    assert app.gate.users["bob"] == {"team": "dr", "matters": {"m_beta"}}
+    with pytest.raises(PermissionError, match="information barrier"):       # she worked for the other side, also when that matter is gone
+        app.grant("alice", "m_beta")
+
+
+def test_a_grant_survives_a_restart(firm):
+    firm.add_matter("m_new", "ma", make_chunks("m_new", "d", "The warranty covers litigation."))
+    firm.grant("alice", "m_new")
+    assert restart(firm).ask("alice", "m_new", Q)["hits"]
+
+
+def test_a_withdrawal_that_stopped_halfway_is_finished_at_the_next_start(firm, monkeypatch):
+    def off(*a):
+        raise Stop()
+    monkeypatch.setattr(firm.store, "erase", off)
+    with pytest.raises(Stop):
+        firm.revoke("m_acme")
+    with pytest.raises(PermissionError):
+        firm.ask("alice", "m_acme", Q)
+    app = restart(firm)
+    assert "m_acme" not in app.store.matters() and not list(app.store.data.glob("m_acme*")) and app.audit.records()[-1]["outcome"] == "revoked"
+    assert "finished at the next start" in app.certificate("m_acme")
+    records = len(app.audit.records())
+    assert len(restart(app).audit.records()) == records                     # once is enough
+
+
+def test_only_a_matter_that_we_have_can_be_withdrawn(firm):
+    with pytest.raises(ValueError):
+        firm.revoke("m_acmee")                                              # a typing mistake must not look like a success
+    firm.revoke(" M-ACME")
+    with pytest.raises(ValueError, match="already"):
+        firm.revoke("m_acme")
+    for bad in ("../m_x", "m x", "m.x", ""):
+        with pytest.raises(ValueError):
+            firm.add_matter(bad, "ma", make_chunks("m", "d", "Some text here."))
+    with pytest.raises(ValueError, match="m_beta"):
+        firm.add_matter("M_Beta", "dr", make_chunks("m", "d", "Some text here."))      # on Windows this would be the same file
+
+
+def leftovers(app, chunks, *folders):
+    """Written apart from the search in the program: every file that still holds something of these passages, or the matter number."""
+    words = {c["doc"] for c in chunks} | {c[k][len(c["label"]):][:30] for c in chunks for k in ("text", "parent")} | {sha(c["text"]) for c in chunks}
+    out = []
+    for p in (p for f in folders for p in Path(f).rglob("*") if p.is_file() and p.stat().st_size):
+        raw = p.read_bytes().decode("utf-8", "replace")
+        if p.name == "audit.jsonl":
+            hashes = {sha(c["text"]) for c in chunks}                       # goes away with F5
+            raw = raw if any(w in raw for w in words - hashes) else "".join(x for x in raw.splitlines() if json.loads(x)["matter"] != "m_acme")
+        elif p.name == "access.json":
+            state = json.loads(raw); assert state["withdrawn"].pop("m_acme"); raw = json.dumps(state, ensure_ascii=False)
+        elif p.parent.name == "certificates":
+            raw = raw.replace("m_acme", "")
+        if any(w in raw for w in words) or "m_acme" in raw or "m_acme" in p.name and p.parent.name != "certificates":
+            out.append(p.name)
+    return out
+
+
+class Vectors(HashEmbedder):
+    """Stands for a real embedding model: its vectors are worth keeping on disk."""
+    name = "vectors"
+
+
+@pytest.fixture
+def cached(tmp_path):
+    cache = DiskCache(Vectors(), tmp_path / "cache")
+    app = App(tmp_path / "run", tmp_path / "keys", cache, honest)
+    app.add_authority(make_authority_chunks("cap71_en", LAW))
+    acme = make_chunks("m_acme", "spa_draft_final", ACME_EN, doc_title="spa draft final") + make_chunks("m_acme", "spa_chinese", ACME_ZH)
+    app.add_matter("m_acme", "ma", acme)
+    app.add_matter("m_beta", "dr", make_chunks("m_beta", "ws", BETA))
+    app.seed_access("test", [{"user": "alice", "team": "ma", "matters": ["m_acme"]}, {"user": "bob", "team": "dr", "matters": ["m_beta"]}], [["m_acme", "m_beta"]])
+    app.acme = acme
+    return app
+
+
+def test_the_cache_holds_only_public_law(cached, tmp_path):
+    cache = cached.embedder
+    cached.ask("alice", "m_acme", Q); cache.save()
+    law = {sha(c["text"]) for c in cached.authority["chunks"]}
+    assert set(cache.mem) == law == set(DiskCache(Vectors(), tmp_path / "cache").mem)
+
+
+def test_a_cache_from_before_loses_the_withdrawn_matter_on_disk_and_in_memory(cached, tmp_path):
+    cache = cached.embedder
+    old = [c["text"] for c in cached.acme] + ["another client"]             # as the older program saved it
+    cache.mem.update({sha(t): v for t, v in zip(old, Vectors().encode(old))}); cache.save()
+    assert sha(old[0]) in DiskCache(Vectors(), tmp_path / "cache").mem
+    cached.revoke("m_acme")
+    on_disk = DiskCache(Vectors(), tmp_path / "cache").mem
+    assert not {sha(t) for t in old[:-1]} & (set(cache.mem) | set(on_disk)) and sha("another client") in on_disk
+    cache.only_law(); cache.save()
+    assert set(DiskCache(Vectors(), tmp_path / "cache").mem) == {sha(c["text"]) for c in cached.authority["chunks"]}
+
+
+def test_nothing_of_a_withdrawn_matter_is_left(cached, tmp_path):
+    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner")
+    cached.ask("alice", "m_acme", Q); cached.ask("bob", "m_beta", "delivery"); cached.embedder.save()
+    folders = tmp_path / "run", tmp_path / "keys", tmp_path / "cache"
+    assert "m_acme.enc" in {p.name for f in folders for p in f.rglob("*")}
+    cached.revoke("m_acme")
+    assert leftovers(cached, cached.acme, *folders) == []
+    assert not cached._index.keys() & {("m_acme", False), ("m_acme", True)} and "m_acme" not in cached._styles
+    assert cached._style_for("ma", "m_other")[1] == []
+    app = restart(cached)
+    assert leftovers(app, cached.acme, *folders) == [] and "m_acme" not in app._styles
+
+
+def test_the_certificate_says_what_was_deleted_and_that_nothing_was_found(cached):
+    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner")
+    cached.revoke("m_acme")
+    text = (cached.root / "certificates/m_acme.txt").read_text(encoding="utf-8")
+    assert text == cached.certificate("m_acme") and len(text.splitlines()) < 25
+    for words in ("m_acme", time.strftime("%Y-%m-%d"), "seconds", "2 papers", "1 style note", "Nothing of this matter was found", cached.audit.records()[-1]["hash"]):
+        assert words in text, words
+    assert "spa" not in text.lower() and "Acme" not in text
+
+
+def test_a_stop_after_the_certificate_does_not_make_the_next_search_find_it(cached, monkeypatch):
+    save, calls = cached._save, []
+
+    def last_save():
+        calls.append(1)
+        if len(calls) == 2:
+            raise Stop()
+        save()
+    monkeypatch.setattr(cached, "_save", last_save)
+    cached.ask("alice", "m_acme", Q)
+    with pytest.raises(Stop):
+        cached.revoke("m_acme")
+    assert "Nothing of this matter was found" in restart(cached).certificate("m_acme")
+
+
+@pytest.mark.parametrize("place", ["run", "keys", "cache"])
+@pytest.mark.parametrize("what", ["text", "number", "file name", "vector"])
+def test_the_search_after_a_withdrawal_finds_a_leftover(cached, tmp_path, place, what):
+    c = cached.acme[-1]
+    left = {"text": json.dumps({"x": c["text"]}).encode(), "number": b"see M_ACME!", "file name": b"spa_draft_final",
+            "vector": b"??" + Vectors().encode([c["text"]])[0].tobytes()}[what]
+    (tmp_path / place / "deep").mkdir(parents=True); (tmp_path / place / "deep/forgotten.bin").write_bytes(left)
+    cached.revoke("m_acme")
+    assert cached.audit.records()[-1]["search"]["found"] == 1 and "forgotten.bin" in cached.certificate("m_acme")
+    assert "Nothing of this matter was found" not in cached.certificate("m_acme")
+
+
+def test_the_model_server_is_told_to_clear_its_memory(world, ollama):
+    ollama.reply = 200, {"done": True, "done_reason": "unload"}
+    app = restart(world, forget_model=lambda: forget("some:model", ollama.url))
+    app.revoke("m_acme")
+    assert ollama.got == {"model": "some:model", "keep_alive": 0, "stream": False}
+    assert "model server cleared its memory" in app.certificate("m_acme")
+    app.forget_model = lambda: forget("some:model", "http://127.0.0.1:1")    # nobody answers
+    app.revoke("m_beta")
+    assert "did not answer" in app.certificate("m_beta")
+
+
+def test_two_programs_cannot_use_one_key_folder(world, tmp_path):
+    with pytest.raises(FolderInUse):                                        # the second one would save its older list over the first one
+        App(tmp_path / "run2", tmp_path / "keys", HashEmbedder(), honest)
+    world.close()
+    App(tmp_path / "run2", tmp_path / "keys", HashEmbedder(), honest)
+
+
+@pytest.fixture
+def small(tmp_path):
+    """Two matters of the dataset, without the law and without files that need a PDF or OCR tool."""
+    src, dst = BUNDLE.parents[1], tmp_path / "dataset/synthetic"
+    names = "M-2025-014", "M-2025-033"
+    rows = [r for r in csv.DictReader((src / "manifest.csv").open(encoding="utf-8")) if r["matter"] in names and r["file"].endswith(".txt")]
+    for r in rows:
+        (dst / "matters" / r["matter"]).mkdir(parents=True, exist_ok=True)
+        shutil.copy(src / "matters" / r["matter"] / r["file"], dst / "matters" / r["matter"])
+    with (dst / "manifest.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, rows[0]); w.writeheader(); w.writerows(rows)
+    cfg = json.loads((src / "users.json").read_text(encoding="utf-8"))
+    cfg["matters"] = {m: "ma" for m in names}
+    cfg["users"] = [{**u, "matters": [m for m in u["matters"] if m in names]} for u in cfg["users"]]
+    (dst / "users.json").write_text(json.dumps(cfg), encoding="utf-8")
+    shutil.copy(src / "closed_matter_styles.json", dst)
+    return tmp_path / "dataset"
+
+
+def test_the_demo_data_is_loaded_once_and_a_withdrawn_matter_never_again(small, tmp_path):
+    app, said = App(tmp_path / "run", tmp_path / "keys", HashEmbedder(), honest), []
+    load_core(app, small, said.append)
+    app.move_team("edward.tam", "dr"); app.revoke("M-2025-014"); app.revoke("C-2023-017")
+    blob = app.store.blob_sha256("M-2025-033")
+    app = restart(app); said.clear()
+    load_core(app, small, said.append)
+    assert [s.split()[1] for s in said if "REFUSED" in s] == ["M-2025-014", "C-2023-017"]
+    assert app.store.blob_sha256("M-2025-033") == blob                      # taken from the run folder, not read again
+    assert app.gate.users["edward.tam"]["team"] == "dr" and "C-2023-017" not in app._styles and "C-2021-008" in app._styles
+    f = small / "synthetic/matters/M-2025-033" / next(r["file"] for r in MANIFEST if r["matter"] == "M-2025-033" and r["file"].endswith(".txt"))
+    f.write_text(f.read_text(encoding="utf-8") + "\nOne more line.", encoding="utf-8")
+    load_core(app, small)
+    assert app.store.blob_sha256("M-2025-033") != blob                      # a changed file is read again
+
+
 # ---- house style (R1 together with R2) ---------------------------------------------------------------------------
 def test_style_follows_team_conflicts_and_erasure(world):
     world.add_style("c_ma", "ma", "Write Clause, Risk, Recommendation.", "partner.ma")
@@ -252,7 +494,7 @@ def test_style_follows_team_conflicts_and_erasure(world):
     world.gate.add_conflict("c_ma", "m_acme"); world.ask("alice", "m_acme", Q)
     assert "Recommendation." not in world.seen["style"]
     world.gate.conflicts.clear(); world.revoke("c_ma"); world.ask("alice", "m_acme", Q)
-    assert "Recommendation." not in world.seen["style"] and not (world.store.keys / "c_ma.key").exists()
+    assert "Recommendation." not in world.seen["style"] and "c_ma" not in world.store.matters()
     with pytest.raises(ValueError):
         world.add_style("c_bad", "ma", "We settled at HK$9,000,000.", "partner.ma")
 

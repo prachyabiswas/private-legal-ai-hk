@@ -1,18 +1,22 @@
 """Orchestrator: gate -> retrieve (one matter + public law) -> LLM -> verify -> gate again -> audit."""
+import json
 import re
 import threading
+import time
 
 import numpy as np
 
+from . import erase
 from .audit import Audit, sha
-from .crypto_store import MatterStore, safe_folders
-from .gate import Gate
+from .crypto_store import KeyFolder, MatterStore, safe_folders, write_whole
+from .gate import Gate, Withdrawn, number
 from .ingest import norm
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .verify import binding, standing, verify
 
 PROMPT_VERSION = "v4"
 NO_ANSWER = "No verifiable source found. I cannot answer this."
+MATTER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")       # it is also a file name
 
 TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter never touches them
     "ma": "Corporate M&A: clause, risk, recommendation. Keep defined terms and amounts exactly as drafted.",
@@ -23,10 +27,12 @@ TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter neve
 
 
 class App:
-    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None):
-        """`root` is the run folder: encrypted matters and the log. `keys` is the key folder.
-        generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}"""
+    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None):
+        """`root` is the run folder: encrypted matters and the log. `keys` is the key folder, with the saved access.
+        generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}
+        forget_model() tells the model server to clear its memory and returns True if it did."""
         self.root, self.keys = safe_folders(root, keys)
+        self.key_folder, self.forget_model = KeyFolder(self.keys), forget_model
         self.store, self.gate, self.audit = MatterStore(self.root, self.keys), Gate(), Audit(self.root / "audit.jsonl")
         self.embedder, self.generate, self.model, self.reranker = embedder, generate, model_name, reranker
         self._lock = threading.RLock()  # every change of access or data, and every release of an answer, holds it
@@ -34,36 +40,100 @@ class App:
         self.authority = {"chunks": [], "vecs": []}     # vecs: one array per added file
         self._law, self._law_sha = None, sha("")
         self._styles = {}               # closed matter -> team
+        self._seeded = []               # which first lists of lawyers were taken in
+        try:
+            state = self.key_folder.load()
+            if state:
+                self.gate.load(state)
+                self._styles, self._seeded = state["styles"], state["seeded"]
+            for m in [m for m, line in self.gate.withdrawn.items() if not line["finished"]]:
+                self._finish(m, stopped=True)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        """Lets another program use the key folder."""
+        self.key_folder.close()
+
+    def _save(self):
+        self.key_folder.save({**self.gate.dump(), "styles": self._styles, "seeded": self._seeded})
 
     # ---- loading -------------------------------------------------------------------------------------------------
-    def _encode(self, chunks):
-        return np.asarray(self.embedder.encode([c["text"] for c in chunks]), dtype=np.float32) if chunks else np.zeros((0, 1), np.float32)
+    @staticmethod
+    def _encode(chunks, encode):
+        return np.asarray(encode([c["text"] for c in chunks]), dtype=np.float32) if chunks else np.zeros((0, 1), np.float32)
 
     def add_authority(self, chunks):
-        vecs = self._encode(chunks)
+        vecs = self._encode(chunks, getattr(self.embedder, "encode_law", self.embedder.encode))    # only the law may go to the cache
         with self._lock:
             self.authority["chunks"] += chunks
             self.authority["vecs"].append(vecs)
             self._law = None
 
-    def add_matter(self, matter, team, chunks):
-        vecs = self._encode(chunks)
+    def intake(self, matter):
+        """Every file and every style note passes here first. A withdrawn matter is refused in any spelling, and logged."""
         with self._lock:
-            self.gate.add_matter(matter, team)
-            self.store.create(matter)
-            self.store.save(matter, chunks, vecs)
-            self._forget(matter)
+            try:
+                self.gate.refuse_withdrawn(matter)
+            except Withdrawn:
+                self.audit.append(user="system", matter=next(m for m in self.gate.withdrawn if number(m) == number(matter)), outcome="intake_refused")
+                raise
+            if not MATTER_RE.fullmatch(matter):
+                raise ValueError("a matter number has only letters, digits, - and _")
+            twin = [m for m in self._matters() if m != matter and number(m) == number(matter)]
+            if twin:
+                raise ValueError(f"this matter is already here as {twin[0]}")
 
-    def add_style(self, matter, team, note, approved_by):
+    def _matters(self):
+        return {*self.gate.team_of, *self._styles, *self.store.matters()}
+
+    def holds(self, matter, made, part=""):
+        """True if this matter was already made from the same files, by an earlier start."""
+        with self._lock:
+            if part == "style" and matter not in self._styles or not part and matter not in self.gate.team_of:
+                return False
+            return (self.store.try_load(matter, part) or {}).get("made") == made
+
+    def add_matter(self, matter, team, chunks, made=None):
+        self.intake(matter)
+        vecs = self._encode(chunks, self.embedder.encode)
+        with self._lock:
+            self.intake(matter)         # it may have been withdrawn in the meantime
+            self.store.create(matter)
+            self.store.save(matter, chunks, vecs, made=made)
+            self.gate.add_matter(matter, team)
+            self._forget(matter)
+            self._save()
+
+    def seed_access(self, name, users, conflicts=()):
+        """The first lawyers and conflicts. Taken in once: afterwards the saved access counts, so that a restart does not
+        bring back the access of a lawyer who moved or left."""
+        with self._lock:
+            if name in self._seeded:
+                return
+            for a, b in conflicts:
+                self.gate.add_conflict(a, b)
+            for u in users:
+                self.gate.add_user(u["user"], u["team"])
+                for m in u["matters"]:
+                    if m not in self.gate.withdrawn:
+                        self.gate.grant(u["user"], m)
+            self._seeded.append(name)
+            self._save()
+
+    def add_style(self, matter, team, note, approved_by, made=None):
         """House style learned from a CLOSED matter (R1). It sits under that matter's own key, so withdrawing the
         matter also removes what was learned from it (R2). A partner approves each note; amounts are refused."""
         if re.search(r"\d{1,3}(,\d{3})+|\d{5,}", note):
             raise ValueError("a style note must not contain amounts or other client facts")
         with self._lock:
+            self.intake(matter)
             self.store.create(matter)
-            self.store.save(matter, [{"note": note}], np.zeros((0, 1), np.float32))
+            self.store.save(matter, [{"matter": matter, "note": note}], np.zeros((0, 1), np.float32), "style", made)
             self._styles[matter] = team
-        self.audit.append(user=approved_by, matter=matter, outcome="style_approved", note=sha(note))
+            self._save()
+            self.audit.append(user=approved_by, matter=matter, outcome="style_approved")
 
     # ---- reading ------------------------------------------------------------------------------------------------
     def _forget(self, matter):
@@ -99,7 +169,7 @@ class App:
         with self._lock:
             used = [m for m, t in sorted(self._styles.items())
                     if t == team and frozenset((m, matter)) not in self.gate.conflicts][-2:]
-            notes = [self.store.load(m)["chunks"][0]["note"] for m in used]
+            notes = [self.store.load(m, "style")["chunks"][0]["note"] for m in used]
         return "\n".join([TEAM_STYLES.get(team, "")] + notes).strip(), used
 
     def papers(self, user, matter):
@@ -213,27 +283,86 @@ class App:
             except PermissionError:
                 self.audit.append(user=user, matter=matter, outcome="grant_refused")
                 raise
+            self._save()
             self.audit.append(user=user, matter=matter, outcome="granted")
 
     def move_team(self, user, team):
         with self._lock:
             self.gate.move_team(user, team)
+            self._save()
             self.audit.append(user=user, matter=None, outcome="moved", team=team)
 
     def offboard(self, user):
         with self._lock:
             self.gate.offboard_user(user)
+            self._save()
             self.audit.append(user=user, matter=None, outcome="left_firm")
 
     def revoke(self, matter):
-        """Client withdraws a matter: access, key, encrypted data, memory and learned style go together."""
+        """Client withdraws a matter: access, key, encrypted data, memory and learned style go together. Returns the seconds."""
         with self._lock:
-            self.gate.revoke_matter_everywhere(matter)
-            secs = self.store.erase(matter)
-            self._forget(matter)
-            self._styles.pop(matter, None)
-            self.audit.append(user="system", matter=matter, outcome="revoked", seconds=round(secs, 4))
+            line = next((m for m in self.gate.withdrawn if number(m) == number(matter)), None)
+            if line and self.gate.withdrawn[line]["finished"]:
+                raise ValueError(f"{line} was already withdrawn")
+            name = line or next((m for m in self._matters() if number(m) == number(matter)), None)
+            if not name:
+                raise ValueError("there is no matter with this number")
+            return self._finish(name)
+
+    def _finish(self, matter, stopped=False):
+        """The whole withdrawal. Each step may run twice: after a stop, the next start runs it again from the top."""
+        start = time.perf_counter()
+        papers, style = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style"))
+        chunks = papers["chunks"] + style["chunks"]
+        needles = erase.traces(chunks, papers["vecs"], self.store.key_of(matter))
+        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "papers": len({c["doc"] for c in papers["chunks"]}),
+                                    "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"])})
+        self._styles.pop(matter, None)
+        self._save()                            # from here on it is withdrawn, also if the computer stops now
+        self._forget(matter)
+        if hasattr(self.embedder, "forget"):    # while its text can still be read
+            self.embedder.forget([c["text"] for c in papers["chunks"]])
+        self.store.erase(matter)
+        for p in (self.root / "certificates").glob(f"{matter}.*"):     # of a try that was stopped
+            p.unlink()
+        cleared = self.forget_model() if self.forget_model else None
+        folders = [self.root, self.keys] + ([self.embedder.folder] if hasattr(self.embedder, "folder") else [])
+        looked, found = erase.search(folders, matter, needles, {"audit.jsonl": self._other_records(matter), "access.json": self._other_lines(matter)})
+        others = self.store.matters()
+        found += [f"in the files of {m}" for m in sorted(others) if any(
+            c.get("matter") == matter for part in ("", "style") for c in (self.store.try_load(m, part) or {"chunks": []})["chunks"])]
+        secs = time.perf_counter() - start
+        rec = self.audit.append(user="system", matter=matter, outcome="revoked", seconds=round(secs, 4),
+                                search={"files": looked, "found": len(found)}, model_memory_cleared=cleared)
+        text = erase.certificate(matter, self.gate.withdrawn[matter], {
+            "finished": rec["ts"], "seconds": secs, "stopped": stopped, "model_memory_cleared": cleared, "looked": looked, "found": found,
+            "traces": bool(chunks), "others": len(others), "hash": rec["hash"]})
+        (self.root / "certificates").mkdir(exist_ok=True)
+        write_whole(self.root / "certificates" / f"{matter}.txt", text.encode())
+        self.gate.withdrawn[matter]["finished"] = True
+        self._save()
         return secs
+
+    @staticmethod
+    def _other_records(matter):
+        """The log without the records of this matter, which stay on purpose."""
+        return lambda raw: b"\n".join(x for x in raw.splitlines() if x.strip() and json.loads(x).get("matter") != matter)
+
+    @staticmethod
+    def _other_lines(matter):
+        """The saved access without the line of this matter in the withdrawn list."""
+        def rest(raw):
+            state = json.loads(raw)
+            state["withdrawn"].pop(matter)
+            return json.dumps(state).encode()
+        return rest
+
+    def certificate(self, matter):
+        """The deletion certificate of a withdrawn matter."""
+        name = next((m for m in self.gate.withdrawn if number(m) == number(matter)), None)
+        if not name:
+            raise ValueError("this matter was not withdrawn")
+        return (self.root / "certificates" / f"{name}.txt").read_text(encoding="utf-8")
 
     def reconstruct(self, record_hash):
         """What a partner sees later. Each source is checked against the text still held in the office."""

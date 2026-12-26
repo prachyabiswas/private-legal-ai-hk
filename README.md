@@ -34,14 +34,14 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 
 | Design | Prototype |
 | --- | --- |
-| Access checked before and after each answer, access history, one key per matter | Yes |
+| Access checked before and after each answer, access history, one key per matter, deletion certificate | Yes |
 | Exact-quote and citation check, audit log | Yes |
 | Quarantine: scans read, invisible text set aside | Yes, for PDFs and images |
 | Version list, confirmed by a lawyer | An "old draft" mark in the file list |
 | Practice packs | A fixed template per team and approved style notes |
 | Qwen3.8-27B on vLLM | Qwen2.5 7B on Ollama |
 | Master key in a key device | Key files on disk |
-| Following links between documents, one repair of a failed answer, page images, overnight jobs, HR list, deletion certificate | Not yet |
+| Following links between documents, one repair of a failed answer, page images, overnight jobs, HR list | Not yet |
 
 ## Try it in five minutes, without any model
 

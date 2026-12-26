@@ -4,11 +4,14 @@ import hashlib
 import json
 import os
 import tempfile
+from functools import lru_cache
+from importlib import metadata
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 
+from .gate import Withdrawn
 from .ingest import make_authority_chunks, make_chunks, make_judgment_chunks
 
 
@@ -90,28 +93,55 @@ def read_doc(path):
     return _read_pdf(path) if path.suffix.lower() == ".pdf" else Read(*_ocr(path))
 
 
+@lru_cache
+def reader_version():
+    """Changes with our reading code and with the PDF and OCR tools. Another reader can give slightly different text."""
+    code = b"".join((Path(__file__).parent / f).read_bytes().replace(b"\r\n", b"\n") for f in ("ingest.py", "seed.py"))
+    tools = []
+    for tool in ("pdfplumber", "pdfminer.six", "rapidocr-onnxruntime", "pytesseract"):
+        try:
+            tools.append(f"{tool} {metadata.version(tool)}")
+        except metadata.PackageNotFoundError:
+            pass
+    return ", ".join([hashlib.sha256(code).hexdigest()[:12], *tools])
+
+
 class DiskCache:
-    """Remembers embeddings between runs. Only for this public and fictional dataset, never for client files."""
+    """Remembers the embeddings of the public law between runs. The vectors of client files and of questions are never kept."""
     def __init__(self, embedder, folder):
-        self.inner, self.name = embedder, embedder.name
-        self.path = Path(folder) / f"embeddings-{hashlib.sha256(self.name.encode()).hexdigest()[:10]}.npz"
+        self.inner, self.name, self.folder, self._law = embedder, embedder.name, Path(folder), set()
+        self.path = self.folder / f"embeddings-{hashlib.sha256(self.name.encode()).hexdigest()[:10]}.npz"
         self.mem = dict(np.load(self.path)) if self.path.exists() else {}
         self._saved = len(self.mem)
 
+    @staticmethod
+    def _keys(texts):
+        return [hashlib.sha256(t.encode()).hexdigest() for t in texts]
+
     def encode(self, texts):
-        keys = [hashlib.sha256(t.encode()).hexdigest() for t in texts]
-        new = {k: t for k, t in zip(keys, texts) if k not in self.mem}
-        if len(new) > 1:                # questions come one at a time and are not worth keeping
-            todo = list(new.items())
-            for i in range(0, len(todo), 500):      # in parts, so that a stop during a long law loses little
-                part = dict(todo[i:i + 500])
-                self.mem.update(zip(part, np.asarray(self.inner.encode(list(part.values())), dtype=np.float32)))
-                if len(todo) > 500:
-                    self.save()
-        elif new:
-            one = dict(zip(new, self.inner.encode(list(new.values()))))
-            return np.array([one.get(k, self.mem.get(k)) for k in keys], dtype=np.float32)
+        return self.inner.encode(texts)
+
+    def encode_law(self, texts):
+        keys = self._keys(texts)
+        self._law.update(keys)
+        todo = [(k, t) for k, t in dict(zip(keys, texts)).items() if k not in self.mem]
+        for i in range(0, len(todo), 500):          # in parts, so that a stop during a long law loses little
+            part = dict(todo[i:i + 500])
+            self.mem.update(zip(part, np.asarray(self.inner.encode(list(part.values())), dtype=np.float32)))
+            if len(todo) > 500:
+                self.save()
         return np.array([self.mem[k] for k in keys], dtype=np.float32)
+
+    def only_law(self):
+        """Once all the law is loaded: drop everything else that an older version of this program kept."""
+        self.mem = {k: v for k, v in self.mem.items() if k in self._law}
+
+    def forget(self, texts):
+        """A withdrawn matter leaves nothing in memory or on disk, also not in a cache from an older version."""
+        for k in set(self._keys(texts)) - self._law:
+            self.mem.pop(k, None)
+        self.save()
+        self.path.with_suffix(".part.npz").unlink(missing_ok=True)
 
     def save(self):
         if len(self.mem) == self._saved:
@@ -123,8 +153,15 @@ class DiskCache:
         self._saved = len(self.mem)
 
 
+def _made_from(app, rows, files):
+    """Stands for the files, their rows in the version list, the reader and the embedding model. The same value: nothing to do again."""
+    what = [rows, [hashlib.sha256(p.read_bytes()).hexdigest() for p in files], reader_version(), getattr(app.embedder, "name", "?")]
+    return hashlib.sha256(json.dumps(what, ensure_ascii=False).encode()).hexdigest()
+
+
 def load_core(app, dataset, say=lambda *_: None):
-    """Law, judgments, the synthetic matters, house style, lawyers and conflicts. Returns what OCR and quarantine did."""
+    """Law, judgments, the synthetic matters, house style, lawyers and conflicts. Returns what OCR and quarantine did.
+    A matter that is in the run folder already is not read again. A withdrawn one is refused, and its files are not opened."""
     root, syn = Path(dataset), Path(dataset) / "synthetic"
     for f in sorted((root / "real" / "authority").glob("cap*.txt")):
         app.add_authority(make_authority_chunks(f.stem, read_doc(f).text))
@@ -136,26 +173,34 @@ def load_core(app, dataset, say=lambda *_: None):
     rows = list(csv.DictReader((syn / "manifest.csv").open(encoding="utf-8")))
     scans = []
     for matter, team in cfg["matters"].items():
-        chunks = []
-        for r in (r for r in rows if r["matter"] == matter):
+        chunks, mine = [], [r for r in rows if r["matter"] == matter]
+        try:
+            app.intake(matter)
+        except Withdrawn as e:
+            say(f"  REFUSED: {e}")
+            continue
+        made = _made_from(app, mine, [syn / "matters" / matter / r["file"] for r in mine])
+        if app.holds(matter, made):
+            say(f"  matter: {matter}, from the run folder")
+            continue
+        for r in mine:
             p = syn / "matters" / matter / r["file"]
             doc = read_doc(p)
             if doc.how not in ("text", "pdf text") or doc.hidden:
                 scans.append({"file": p.name, "read_with": doc.how, "characters": len(doc.text.strip()), "invisible_characters_set_aside": len(doc.hidden)})
             chunks += make_chunks(matter, p.name.replace(".", "_"), doc.text, superseded=r["superseded"] == "true", doc_title=p.stem, flagged=bool(doc.hidden), paper=r)
-        app.add_matter(matter, team, chunks)
+        app.add_matter(matter, team, chunks, made)
         say(f"  matter: {matter}")
-    for a, b in cfg["conflicts"]:
-        app.gate.add_conflict(a, b)
-    styles = syn / "closed_matter_styles.json"
+    styles, conflicts = syn / "closed_matter_styles.json", list(cfg["conflicts"])
     for s in json.loads(styles.read_text(encoding="utf-8")) if styles.exists() else []:
-        app.add_style(s["matter"], s["team"], s["note"], s["approved_by"])
-        for other in s.get("conflicts_with", []):
-            app.gate.add_conflict(s["matter"], other)
-    for u in cfg["users"]:
-        app.gate.add_user(u["user"], u["team"])
-        for m in u["matters"]:
-            app.gate.grant(u["user"], m)
+        conflicts += [[s["matter"], other] for other in s.get("conflicts_with", [])]
+        made = _made_from(app, [s], [])
+        try:
+            if not app.holds(s["matter"], made, "style"):
+                app.add_style(s["matter"], s["team"], s["note"], s["approved_by"], made)
+        except Withdrawn as e:
+            say(f"  REFUSED: {e}")
+    app.seed_access("core", cfg["users"], conflicts)
     return scans
 
 
@@ -169,7 +214,4 @@ def load_scale(app, dataset, say=lambda *_: None):
         app.add_matter(matter, team, [c for f in files[matter] for c in make_chunks(
             matter, Path(f).stem, read_doc(root / "real" / "cuad_contracts" / f).text, doc_title=Path(f).stem, paper={"author": "neither"})])
         say(f"  scale matter: {matter}")
-    for u in users["users"]:
-        app.gate.add_user(u["user"], u["team"])
-        for m in u["matters"]:
-            app.gate.grant(u["user"], m)
+    app.seed_access("scale", users["users"])

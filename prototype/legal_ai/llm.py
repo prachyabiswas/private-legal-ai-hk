@@ -76,6 +76,16 @@ def post(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
     return reply
 
 
+def forget(model=MODEL, host=HOST, timeout=30):
+    """Ollama keeps the last prompts in memory to answer faster. Unloading the model drops them. True if it says that it did."""
+    req = urllib.request.Request(f"{host}/api/generate", json.dumps({"model": model, "keep_alive": 0, "stream": False}).encode(), {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read()).get("done_reason") == "unload"
+    except (OSError, ValueError):
+        return False
+
+
 def chat(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
     return post(messages, model, host, fmt, timeout)["message"]["content"]
 

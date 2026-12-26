@@ -11,7 +11,7 @@ Then type a question, or a command:
   /move edward.tam dr         a lawyer changes team
   /grant edward.tam M-2025-022   open a matter to a lawyer (refused across a conflict)
   /leave edward.tam           a lawyer leaves the firm
-  /revoke M-2025-014          the client withdraws the matter
+  /revoke M-2025-014          the client withdraws the matter: shows the deletion certificate
   /audit <first characters>   reconstruct an earlier request
   /who   /log   /help   /quit
 """
@@ -23,8 +23,8 @@ import time
 from pathlib import Path
 
 from legal_ai.app import App
-from legal_ai.crypto_store import UnsafeFolder, safe_folders
-from legal_ai.llm import HOST, MODEL, ollama_generate
+from legal_ai.crypto_store import FolderInUse, UnsafeFolder, safe_folders
+from legal_ai.llm import HOST, MODEL, forget, ollama_generate
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core
 
@@ -53,13 +53,18 @@ def build(a):
     except UnsafeFolder as e:
         sys.exit(f"REFUSED: {e}")
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), "cache")
+    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), Path(__file__).parent / "cache")     # public law only
     rer = None if a.reranker == "none" or a.embedder == "hash" else CrossEncoderReranker(a.reranker)
     gen = quote_only if a.llm == "none" else lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)
-    app = App(a.run_dir, a.key_dir, emb, gen, "quote-only" if a.llm == "none" else a.model, rer)
+    try:
+        app = App(a.run_dir, a.key_dir, emb, gen, "quote-only" if a.llm == "none" else a.model, rer,
+                  None if a.llm == "none" else lambda: forget(a.model, a.host))
+    except FolderInUse as e:
+        sys.exit(f"REFUSED: {e}")
     print("Loading the dataset ...")
-    scans = load_core(app, a.dataset)
+    scans = load_core(app, a.dataset, lambda s: print(s) if "REFUSED" in s else None)
     if hasattr(emb, "save"):
+        emb.only_law()
         emb.save()
     print(f"Ready: {len(app.gate.team_of)} matters, {len(app.authority['chunks'])} law passages, scans: {scans}")
     return app
@@ -131,7 +136,7 @@ def main():
             elif cmd == "/leave":
                 app.offboard(args[0]); print(f"  {args[0]} has no access")
             elif cmd == "/revoke":
-                print(f"  {args[0]} erased in {app.revoke(args[0]):.4f} s")
+                app.revoke(args[0]); print("  " + app.certificate(args[0]).replace("\n", "\n  "))
             elif cmd == "/audit":
                 audit(app, args[0])
             elif cmd == "/check":

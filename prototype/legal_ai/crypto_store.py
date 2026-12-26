@@ -1,4 +1,4 @@
-"""Per-matter encrypted store. One key per matter; deleting the key is the erasure (R2)."""
+"""Per-matter encrypted store and the key folder. One key per matter; deleting the key is the erasure (R2)."""
 import base64
 import hashlib
 import json
@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -44,6 +44,56 @@ def safe_folders(run, keys):
     return run, keys
 
 
+def write_whole(path, data):
+    """After a stop there is the old file or the new one, never half of one."""
+    part = path.with_name(path.name + ".part")
+    with part.open("wb") as f:
+        os.chmod(part, 0o600)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    for wait in (.05, .1, .2, .4, 0):
+        try:
+            return os.replace(part, path)
+        except PermissionError:                 # on Windows a virus scanner can hold a file for a moment
+            if not wait:
+                raise
+            time.sleep(wait)
+
+
+class FolderInUse(RuntimeError):
+    pass
+
+
+class KeyFolder:
+    """Stands for the key device, which is never in a backup. Besides the keys it holds the saved access and the withdrawn
+    list, so an older copy of the run folder cannot bring a withdrawn matter or an old access right back."""
+
+    def __init__(self, folder):
+        self.folder, self.file = Path(folder), Path(folder) / "access.json"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._lock = (self.folder / "in-use").open("a+b")
+        try:                                    # a second program would save its older list over this one
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self._lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self._lock.close()
+            raise FolderInUse(f"another program is using the key folder {self.folder}. Close it first") from None
+
+    def close(self):
+        self._lock.close()
+
+    def load(self):
+        return json.loads(self.file.read_text(encoding="utf-8")) if self.file.exists() else {}
+
+    def save(self, state):
+        write_whole(self.file, json.dumps(state, ensure_ascii=False, indent=1).encode())
+
+
 class MatterStore:
     """Keeps no decrypted copy. The only plaintext in memory is the search index in App, dropped on erasure."""
 
@@ -58,22 +108,42 @@ class MatterStore:
             raise KeyError(f"key for {matter} does not exist (erased or never created)")
         return Fernet(kp.read_bytes())
 
-    def create(self, matter):
+    def matters(self):
+        """Every matter that has a key."""
+        return {p.stem for p in self.keys.glob("*.key")}
+
+    def key_of(self, matter):
+        """The key itself, so that the search after a withdrawal can look for it. Empty if it is gone."""
         kp = self.keys / f"{matter}.key"
-        kp.write_bytes(Fernet.generate_key())
-        os.chmod(kp, 0o600)
+        return kp.read_bytes() if kp.exists() else b""
 
-    def save(self, matter, chunks, vecs):
+    def create(self, matter):
+        """A matter that is loaded again keeps its key, so a stop between the key and the files loses nothing."""
+        if matter not in self.matters():
+            write_whole(self.keys / f"{matter}.key", Fernet.generate_key())
+
+    def _file(self, matter, part):
+        return self.data / f"{matter}{part and '.' + part}.enc"
+
+    def save(self, matter, chunks, vecs, part="", made=None):
+        """`part` keeps the style note apart from the papers. `made` says what the passages were made from (seed.py)."""
         vecs = np.asarray(vecs, dtype=np.float32)
-        blob = json.dumps({"chunks": chunks, "shape": vecs.shape, "vecs": base64.b64encode(vecs.tobytes()).decode()},
+        blob = json.dumps({"chunks": chunks, "shape": vecs.shape, "vecs": base64.b64encode(vecs.tobytes()).decode(), "made": made},
                           ensure_ascii=False).encode()
-        (self.data / f"{matter}.enc").write_bytes(self._fernet(matter).encrypt(blob))
+        write_whole(self._file(matter, part), self._fernet(matter).encrypt(blob))
 
-    def load(self, matter):
+    def load(self, matter, part=""):
         f = self._fernet(matter)  # raises KeyError first if the key was erased
-        m = json.loads(f.decrypt((self.data / f"{matter}.enc").read_bytes()))
+        m = json.loads(f.decrypt(self._file(matter, part).read_bytes()))
         m["vecs"] = np.frombuffer(base64.b64decode(m["vecs"]), dtype=np.float32).reshape(m.pop("shape"))
         return m
+
+    def try_load(self, matter, part=""):
+        """None if it is not there or does not open."""
+        try:
+            return self.load(matter, part)
+        except (KeyError, FileNotFoundError, InvalidToken):
+            return None
 
     def blob_sha256(self, matter):
         p = self.data / f"{matter}.enc"
@@ -86,5 +156,6 @@ class MatterStore:
         if kp.exists():
             kp.write_bytes(b"\0" * kp.stat().st_size)  # best effort; SSD wear-levelling is why keys belong off-box
             kp.unlink()
-        (self.data / f"{matter}.enc").unlink(missing_ok=True)
+        for p in [*self.data.glob(f"{matter}.*"), *self.keys.glob("*.part")]:
+            p.unlink()
         return time.perf_counter() - t0

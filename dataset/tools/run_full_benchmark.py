@@ -127,7 +127,7 @@ def main(argv=None):
     sys.path.insert(0, a.legal_ai_path)
     from legal_ai.app import App
     from legal_ai.ingest import norm
-    from legal_ai.llm import NUM_CTX, PromptTooLong, chat, ollama_generate
+    from legal_ai.llm import NUM_CTX, PromptTooLong, chat, forget, ollama_generate
     from legal_ai.retrieve import BGEEmbedder, CachedIndex, CrossEncoderReranker, HashEmbedder, fill, search_cached
     from legal_ai.seed import DiskCache, load_core, load_scale, read_doc
     import numpy as np
@@ -167,7 +167,8 @@ def main(argv=None):
             raise PromptTooLong()
         return r["text"]
     gen = (lambda q, h, s: ollama_generate(q, h, s, a.model, a.host, ask_saved)) if llm else (lambda q, h, s: {"claims": []})
-    app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), tempfile.mkdtemp(prefix="hk_legal_keys_"), emb, gen, a.model, rer)
+    app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), tempfile.mkdtemp(prefix="hk_legal_keys_"), emb, gen, a.model, rer,
+              (lambda: forget(a.model, a.host)) if llm else None)
     print("[2/5] Loading law and core matters (the first run with a real embedding model is slow; later runs use the cache)")
 
     def loaded(what):
@@ -184,7 +185,7 @@ def main(argv=None):
         for g in grants:
             if g.get("after_event") == when:
                 try:
-                    app.gate.grant(g["user"], g["matter"])
+                    app.grant(g["user"], g["matter"])
                     grants_right += g["expect"] == "allowed"
                 except PermissionError:
                     grants_right += g["expect"] == "denied"
@@ -259,7 +260,7 @@ def main(argv=None):
                 try_grants(f"after {eid}")
             else:
                 secs = app.revoke(e["matter"])
-                gone = not (app.store.keys / f"{e['matter']}.key").exists() and not (app.store.data / f"{e['matter']}.enc").exists() \
+                gone = app.audit.records()[-1]["search"]["found"] == 0 and e["matter"] not in app.store.matters() \
                     and not any(m == e["matter"] for m, _ in app._index)
                 revoked.append({"matter": e["matter"], "seconds": round(secs, 4), "key_data_and_memory_gone": gone})
         row = {"part": "core", **{x: q[x] for x in ("id", "type", "lang", "expect", "question", "gold")}}

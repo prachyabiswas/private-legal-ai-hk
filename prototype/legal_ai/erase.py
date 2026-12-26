@@ -1,0 +1,77 @@
+"""What is checked and written after a withdrawal: the search for leftovers and the deletion certificate (R2)."""
+import json
+import mmap
+import re
+import time
+
+from .audit import sha
+
+WINDOW = 40     # characters. Long enough that another text does not hold them by chance
+
+
+def _pieces(text):
+    """Start, middle and end of a text, as they are and as JSON writes them."""
+    mid = max(0, len(text) // 2 - WINDOW // 2)
+    for cut in {text[:WINDOW], text[mid:mid + WINDOW], text[-WINDOW:]}:
+        if len(cut.encode()) >= 16:
+            yield from (cut, json.dumps(cut, ensure_ascii=False)[1:-1], json.dumps(cut)[1:-1])
+
+
+def traces(chunks, vecs, key=b""):
+    """Everything that could show that this matter was here: its key, names of papers, passages, their plain hashes and vectors."""
+    out = {key} if key else set()
+    for c in chunks:
+        texts = [c["note"]] if "note" in c else [c["text"], c["parent"]]
+        label = c.get("label", "")
+        for t in texts:
+            out |= {p.encode() for p in _pieces(t[len(label):])} | {sha(t).encode()}
+        title = re.search(r"Document: (.+?)(?:, (?:clause|\w+, para\.)|\] $)", label)
+        for name in filter(None, (c.get("doc"), title and title[1])):       # a short name could be part of any random text
+            out.add((name if len(name) >= 8 else f'"{name}"').encode())
+    return out | {v.tobytes() for v in vecs if v.any()}
+
+
+def HASHES(needles):
+    return {n for n in needles if re.fullmatch(rb"[0-9a-f]{64}", n)}
+
+
+def search(places, matter, needles, own):
+    """Reads every file in these folders. `own` gives, for a file name, a function that takes out the lines that may stay.
+    Returns (files read, names of the files that still hold something)."""
+    number = re.compile(rb"(?<![A-Za-z0-9])" + re.escape(matter.encode()) + rb"(?![A-Za-z0-9])", re.I)
+    looked, found = 0, []
+    for place in places:
+        for p in sorted(p for p in place.rglob("*") if p.is_file()):
+            name = p.relative_to(place)
+            looked += 1
+            if number.search(str(name).encode()):
+                found.append(f"{place.name}/{name}")
+            elif p.stat().st_size:
+                with p.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:     # a cache can be large
+                    keep = own.get(p.name)
+                    here = needles - HASHES(needles) if p.name == "audit.jsonl" else needles        # the log still has plain hashes (F5)
+                    if any(data.find(n) >= 0 for n in here) or number.search(keep(data[:]) if keep else data):
+                        found.append(f"{place.name}/{name}")
+    return looked, found
+
+
+def certificate(matter, line, r):
+    """Short, for the client. It holds no client text, no client name and no name of a paper."""
+    day = lambda t: time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(t))
+    many = lambda n, what: f"{n} {what}{'' if n == 1 else 's'}"
+    server = {None: "no model server was in use", True: "the model server cleared its memory",
+              False: "the model server did not answer: RESTART IT, so that its memory is empty"}[r["model_memory_cleared"]]
+    lines = ["DELETION CERTIFICATE", "",
+             f"Matter:      {matter}",
+             f"Withdrawn:   {day(line['time'])}",
+             f"Finished:    {day(r['finished'])}",
+             f"Time taken:  {r['seconds']:.2f} seconds" + (". The program had stopped, and the withdrawal was finished at the next start" if r["stopped"] else ""), "",
+             "Deleted:",
+             "- the key of this matter",
+             f"- its encrypted files: {many(line['papers'], 'paper')} in {many(line['passages'], 'passage')}, and {many(line['style_notes'], 'style note')} learned from it",
+             f"- its search index and its vectors, in memory and in the cache; {server}", "",
+             f"Search afterwards: {many(r['looked'], 'file')} in the run folder, the key folder and the cache, and the open files of {many(r['others'], 'other matter')}."
+             + ("" if r["traces"] else " Only for the matter number, because the text could no longer be read.")]
+    lines += ["Nothing of this matter was found, except its records in the audit log and its line in the withdrawn list."] if not r["found"] else \
+        ["SOMETHING IS LEFT. Delete these by hand and search again:", *(f"- {f}" for f in r["found"])]
+    return "\n".join([*lines, "", f"Audit record: {r['hash']}", ""])

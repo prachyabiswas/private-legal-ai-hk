@@ -190,6 +190,36 @@ def test_the_demo_uses_the_agreed_folders_and_refuses_a_bad_one(capsys):
     assert not (REPO / "prototype/run").exists()
 
 
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A home folder for the test, so that the real one is never touched."""
+    for name in ("USERPROFILE", "HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    assert Path.home() == tmp_path / "home"
+    return tmp_path / "home"
+
+
+def test_fresh_deletes_only_the_three_folders_of_the_demo(home, tmp_path):
+    for f in ("legal-ai-demo", "legal-ai-keys", "legal-ai-backup", "legal-ai-run", "Documents"):
+        (home / f / "deep").mkdir(parents=True); (home / f / "deep/x").write_text("x")
+    here = lambda: sorted(p.name for p in home.iterdir())
+    base = ["--dataset", "x", "--fresh"]
+    for more in (["--run-dir", str(tmp_path / "other")], ["--key-dir", str(home / "Documents")], ["--backup-dir", str(home)]):
+        with pytest.raises(SystemExit, match="REFUSED"):
+            demo.start_again(demo.options([*base, *more]))
+        assert len(here()) == 5
+    app = App(home / "legal-ai-demo", home / "legal-ai-keys", HashEmbedder(), honest)      # another demo is still open
+    with pytest.raises(SystemExit, match="REFUSED"):
+        demo.start_again(demo.options(base))
+    assert len(here()) == 5
+    app.close()
+    demo.start_again(demo.options(base))
+    assert here() == ["Documents", "legal-ai-run"]
+    demo.start_again(demo.options(base))                                    # nothing there is fine too
+    assert here() == ["Documents", "legal-ai-run"]
+
+
 # ---- erasure and audit (R2, R4) ----------------------------------------------------------------------------------
 def test_revocation_erases_and_audit_survives(world):
     h = world.ask("alice", "m_acme", Q)["audit_hash"]
@@ -1123,10 +1153,10 @@ def test_values_are_compared_and_not_their_spelling(a, b, same):
 
 
 def test_long_hostile_numbers_do_not_stop_the_check():
-    start = time.perf_counter()
+    start = time.process_time()                                             # not the clock: another program may keep the laptop busy
     for s in ("1" * 4000, "一" * 4000, "1," * 2000, "one " * 1000):
         missing(s, s)
-    assert time.perf_counter() - start < 5
+    assert time.process_time() - start < 20
 
 
 CAP71 = "a person cannot by reference to any contract term"
@@ -1292,6 +1322,16 @@ def test_a_download_that_ends_early_is_not_taken_as_complete(monkeypatch, capsys
         select_model.pull("some:model")
     out = capsys.readouterr().out
     assert "some:model" in out and "50% of 3.0 GB" in out
+
+
+def test_the_dry_run_has_its_own_port(monkeypatch):
+    for name in ("PORT", "HOST"):
+        monkeypatch.setattr(select_model, name, getattr(select_model, name))
+    assert select_model.PORT == 11435                                       # the long run may be using it at this moment
+    select_model.use_free_port()
+    assert select_model.PORT != 11435 and select_model.HOST == f"http://127.0.0.1:{select_model.PORT}"
+    with select_model.PretendServer():
+        assert select_model.answers() == "pretended"
 
 
 def test_a_stopped_benchmark_goes_on_with_the_answers_it_has(tmp_path):

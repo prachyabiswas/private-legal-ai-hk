@@ -37,7 +37,7 @@ Each request has a context of 8,192 tokens. A prompt that does not fit is refuse
 
 ```bash
 cd dataset
-python3 tools/select_model.py --dry-run                            # one minute, no model needed
+python3 tools/select_model.py --dry-run                            # two minutes, no model needed
 python3 tools/select_model.py --models-dir /path/for/the/models    # several hours, best overnight
 ```
 
@@ -54,7 +54,7 @@ The script downloads three models and, if the connection drops, tries again unti
 
 The program does not start if one of the first three is inside OneDrive or inside this repo, or if the keys are not apart from the rest. OneDrive would copy the keys to the cloud, and it could bring back a key that was destroyed. Only one program at a time can use a key folder.
 
-The next start goes on where the last one ended: a lawyer who moved stays in the new team, and a withdrawn matter stays closed. To begin again with everything as it was, delete the first three folders.
+The next start goes on where the last one ended: a lawyer who moved stays in the new team, and a withdrawn matter stays closed. To begin again with everything as it was, start with `--fresh`. It deletes these first three folders and nothing else, and it refuses if you give another folder with it.
 
 **Backups.** `/backup <new folder>` copies the run folder. To use a backup, start with `--run-dir <that folder>` and the same key folder. A withdrawal makes a new master key and destroys the old one, so backups from before it open nothing any more. That is why a new backup is made right after each withdrawal.
 
@@ -78,6 +78,10 @@ The next start goes on where the last one ended: a lawyer who moved stays in the
 | Whether the firm's own copy is the text that was read then | `/compare <code> <file>`, such as `../dataset/synthetic/matters/M-2025-014/spa_draft_v2.txt`, then `spa_draft_v1.txt` |
 
 Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`.
+
+## Not built yet
+
+Links between documents, one repair of a failed answer, page images beside a quote, overnight jobs with the events table, practice packs learned from closed matters, a link to the HR list, and sign-in. They are in the design note only.
 
 ## Where each requirement is met
 

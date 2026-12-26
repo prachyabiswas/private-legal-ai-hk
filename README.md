@@ -25,23 +25,36 @@ These pull against each other. A model trained on past matters gives good style,
 - **One matter per request.** There is nothing to add up across clients.
 - **No training on client files.** Style is kept as short notes under the matter's own key. Deleting the key removes the files, the index and the style together.
 - **Code checks the citations, not another model.** The quote must be word for word in the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
+- **Who wrote a paper decides what it proves.** What the other side writes is shown as "The other side says", and only a signed or confirmed paper is shown as binding.
 - **Invisible text is set aside.** White or tiny type in a PDF never reaches the model, and the lawyer gets a warning.
 - **A lawyer who changes sides stays out.** The gate remembers every matter that a lawyer has ever opened, so a move to another team does not open the opposing side's file.
 
 The [design note](docs/design-note.pdf) (four pages) has the reasons, the rejected options, the parts list (HK$220,396) and the memory and speed calculations.
 
-### What the prototype has, and what is only in the design
+### What works today
+
+| Part | In the prototype |
+| --- | --- |
+| Access | Checked before and after each answer. The access of each lawyer and every matter that he or she ever opened are saved and are still there after a restart |
+| Withdrawal | One key per matter. The files, the index, the style notes and the sealed questions go with it. Every file is then searched for leftovers, and a deletion certificate is written. The matter stays closed for good, also after a restart |
+| Backups | Each withdrawal makes a new master key, so older backups do not open. A new backup is made at once |
+| Citations | Exact quote, values, laws, cases and clauses checked by code |
+| Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
+| Audit | A chained log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal |
+| Quarantine | Invisible text set aside. Scans are read if an OCR tool is installed |
+
+### What is simpler than in the design
 
 | Design | Prototype |
 | --- | --- |
-| Access checked before and after each answer, access history, one key per matter, deletion certificate | Yes |
-| Exact-quote and citation check, audit log | Yes |
-| Quarantine: scans read, invisible text set aside | Yes, for PDFs and images |
-| Version list, confirmed by a lawyer | An "old draft" mark in the file list |
-| Practice packs | A fixed template per team and approved style notes |
-| Qwen3.8-27B on vLLM | Qwen2.5 7B on Ollama |
-| Master key in a key device | Master key in its own folder on disk. A new one after each withdrawal, so older backups do not open |
-| Following links between documents, one repair of a failed answer, page images, overnight jobs, HR list | Not yet |
+| Practice packs learned from closed matters | A fixed template per team and approved style notes |
+| Qwen3.8-27B on vLLM | A small model on Ollama, Qwen2.5 7B unless you choose another |
+| Master key in a key device | Master key in its own folder on disk |
+| HR list and sign-in | Demo commands |
+
+### What is only in the design
+
+Following links between documents, one repair of a failed answer, page images beside a quote, overnight jobs and the events table.
 
 ## Try it in five minutes, without any model
 
@@ -53,13 +66,16 @@ cd private-legal-ai-hk/prototype
 pip install cryptography numpy pytest pdfplumber
 
 python3 -m pytest -q
-python3 demo.py --dataset ../dataset --embedder hash --llm none
+python3 demo.py --dataset ../dataset --embedder hash --llm none --fresh
 ```
 
-In this mode the demo only quotes the best matching sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are skipped, because reading them needs an OCR tool. Try these lines in order:
+`--fresh` starts from zero. It deletes the demo's own three folders in your home folder: `legal-ai-demo`, `legal-ai-keys` and `legal-ai-backup`. Leave it out, and the demo goes on where it ended.
+
+In this mode the demo only quotes the best matching clause or sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are skipped, because reading them needs an OCR tool. Try these lines in order:
 
 ```
 What is the current indemnity cap?
+/papers
 /as edward.tam M-2025-014
 /move edward.tam dr
 What is the current indemnity cap?
@@ -70,7 +86,7 @@ What is the current indemnity cap?
 /log
 ```
 
-The first question gets a quote. After the move and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter.
+The first question gets a quote. `/papers` shows who wrote each paper and whether it binds. After the move and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
 
 To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
@@ -78,9 +94,9 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 175 of 175 pass on Python 3.14 |
+| Automated tests | 231 of 231 pass on Python 3.14 |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
-| Withdrawal of a matter | key, data and memory gone in under 0.01 seconds in the prototype |
+| Withdrawal of a matter | 0.24 seconds without a model server, with the search for leftovers |
 | Answer quality, citation accuracy and speed with a real model | **not measured yet** |
 
 The speed and memory figures in the design note are calculations, not measurements. The benchmark script that will measure them is ready: `dataset/tools/run_full_benchmark.py`.
@@ -149,7 +165,7 @@ docs/          the design note and the architecture picture
 ## Limits
 
 - The checks prove that a quote is real, not that the answer reads the law correctly. A lawyer decides.
-- The prototype keeps its keys in files and its users in memory. A real system needs sign-in, a database and a separate key device.
+- The prototype keeps its keys and the access of the lawyers in files of one folder. A real system needs sign-in, a database and a separate key device.
 - The three judgments are invented. There are no real ones, so real case law is not tested.
 - The contracts are American. They add volume and realistic drafting, not Hong Kong law.
 - 10 of the 48 contract questions already show the answer in the contract's title. They test search, not reading.

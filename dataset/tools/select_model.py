@@ -1,7 +1,7 @@
 """Picks the local model, then runs the baseline with it. Made to run overnight on Windows.
 
   python tools/select_model.py --models-dir E:\\legal-ai-models       the long run
-  python tools/select_model.py --dry-run                             two minutes, with a pretended model server
+  python tools/select_model.py --dry-run                             two minutes, with a pretended model server on its own port
 
 What it does:
   1. downloads the embedder, the reranker and the models into --models-dir. If the connection drops, it tries that model
@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,15 @@ BROKEN = (OSError, HTTPException, ValueError)       # what a dropped connection 
 HOST = f"http://127.0.0.1:{PORT}"
 SIMPLIFIED = set("们这来对时会国说为产务该约赔责证书买卖额违条让与从义应项据权")
 CLAUSE = {"parent": "9.2 Indemnity cap. The Sellers' total liability under the indemnities is capped at HK$41,250,000."}
+
+
+def use_free_port():
+    """For --dry-run, so that it never meets a long run that is using PORT at that moment."""
+    global PORT, HOST
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        PORT = s.getsockname()[1]
+    HOST = f"http://127.0.0.1:{PORT}"
 
 
 def call(path, body=None, timeout=30):
@@ -344,6 +354,8 @@ def main():
     p.add_argument("--ollama", help="path of ollama.exe, if it is not found")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args()
+    if a.dry_run:
+        use_free_port()
     a.run_dir = (a.run_dir or (Path(tempfile.mkdtemp(prefix="legal_ai_dry_")) if a.dry_run else Path.home() / "legal-ai-run")).resolve()
     exe = a.ollama or shutil.which("ollama") or shutil.which(str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe"))
     if not a.dry_run and not a.models_dir:

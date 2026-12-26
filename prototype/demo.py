@@ -2,6 +2,7 @@
 
   python3 demo.py --dataset ../dataset                                   # real models
   python3 demo.py --dataset ../dataset --embedder hash --llm none        # no models: quotes only
+  Add --fresh to start again from zero. It deletes the three folders of the demo in your home folder.
 
 Then type a question, or a command:
   /as amy.wong M-2025-014     work as this lawyer on this matter
@@ -20,12 +21,13 @@ Then type a question, or a command:
 import argparse
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
 
 from legal_ai.app import App, clause_name
-from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
+from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.llm import HOST, MODEL, forget, ollama_generate
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
@@ -47,6 +49,21 @@ def quote_only(question, hits, style=""):
             if len(s) > 24 and cover > best[0]:
                 best = (cover, {"text": s, "source": f"S{i}", "quote": s})
     return {"claims": [best[1]] if best[1] else []}
+
+
+def start_again(a):
+    """--fresh: deletes the demo's own three folders and nothing else. The keys go first: without them the rest cannot be opened."""
+    own = {what: Path.home() / name for what, name in FOLDERS.items()}
+    if any(Path(getattr(a, what)).expanduser().resolve() != folder.resolve() for what, folder in own.items()):
+        sys.exit(f"REFUSED: --fresh deletes only {', '.join(FOLDERS.values())} in {Path.home()}. Leave the other folder options out, or delete that folder yourself")
+    try:
+        if own["key_dir"].exists():
+            KeyFolder(own["key_dir"]).close()           # is another demo still using them?
+        for folder in own.values():
+            if folder.exists():
+                shutil.rmtree(folder)
+    except (FolderInUse, OSError) as e:
+        sys.exit(f"REFUSED: {e if isinstance(e, FolderInUse) else 'could not delete everything (' + type(e).__name__ + '). Close other programs and use --fresh again'}")
 
 
 def build(a):
@@ -136,6 +153,9 @@ def compare(app, user, code, file):
         print("    Another version of the text reader was used then. It can read the same file slightly differently.")
 
 
+FOLDERS = {"key_dir": "legal-ai-keys", "run_dir": "legal-ai-demo", "backup_dir": "legal-ai-backup"}
+
+
 def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", required=True)
@@ -147,11 +167,15 @@ def options(argv=None):
     p.add_argument("--run-dir", default=str(Path.home() / "legal-ai-demo"), help="encrypted matters and the audit log (default: %(default)s)")
     p.add_argument("--key-dir", default=str(Path.home() / "legal-ai-keys"), help="the keys, never in the run folder (default: %(default)s)")
     p.add_argument("--backup-dir", default=str(Path.home() / "legal-ai-backup"), help="gets a new backup after each withdrawal (default: %(default)s)")
+    p.add_argument("--fresh", action="store_true", help="start from zero: first deletes the three default folders above")
     return p.parse_args(argv)
 
 
 def main():
-    app = build(options())
+    a = options()
+    if a.fresh:
+        start_again(a)
+    app = build(a)
     user, matter = "amy.wong", "M-2025-014"
     while True:
         try:

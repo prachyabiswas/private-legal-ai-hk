@@ -771,6 +771,119 @@ def test_a_stop_at_any_step_loses_no_other_matter_and_brings_nothing_back(cached
     assert done and 1 <= still_open <= 3 and steps > 25, (still_open, steps)
 
 
+# ---- the log after a restart (R4) ---------------------------------------------------------------------------------
+def make_chain_again(path, change):
+    """What an attacker can do without the key folder: change the records and calculate every hash again."""
+    prev, out = "0" * 64, []
+    for i, rec in enumerate(json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()):
+        rec = {**change(i, rec), "prev": prev}
+        rec["hash"] = prev = sha(json.dumps({k: v for k, v in rec.items() if k not in ("hash", "sig")}, sort_keys=True, ensure_ascii=False))
+        out.append(json.dumps(rec, ensure_ascii=False))
+    path.write_bytes(("\n".join(out) + "\n").encode())
+
+
+@pytest.mark.parametrize("how,missing,changed", [("cut", 3, 0), ("rewritten", 0, 5), ("deleted", 8, 0), ("middle", 2, 0), ("cut inside a line", 3, 0), ("swapped", 0, 1)])
+def test_cut_or_rewritten_log_is_noticed_after_a_restart(firm, how, missing, changed):
+    for _ in range(7):
+        firm.ask("alice", "m_acme", Q)
+    p = firm.audit.path; lines = p.read_bytes().splitlines(keepends=True)
+    assert len(lines) == 8 and firm.audit.verify()                          # with the style note
+    firm.close()
+    if how == "rewritten":
+        make_chain_again(p, lambda i, r: {**r, "user": "nobody"} if i == 3 else r)
+    elif how == "deleted":
+        p.unlink()
+    else:
+        p.write_bytes(b"".join({"cut": lines[:-3], "middle": lines[:2] + lines[4:], "cut inside a line": lines[:-3] + [lines[-3][:40]],
+                                "swapped": [lines[1], lines[0], *lines[2:]]}[how]))
+    app = restart(firm)
+    for _ in range(3):                                                      # it stays, after new records and more restarts
+        assert not app.audit.verify() and (app.audit.damage["missing"], app.audit.damage["changed"]) == (missing, changed)
+        code = app.ask("alice", "m_acme", Q)["audit_hash"]
+        assert not app.reconstruct(code)["chain_valid"] and not app.audit.verify()
+        app = restart(app)
+    assert [(r["missing"], r["changed"]) for r in app.audit.records() if r["outcome"] == "log_damaged"] == [(missing, changed)]     # once
+    if how == "cut":
+        p.write_bytes(b"".join(lines[:5] + p.read_bytes().splitlines(keepends=True)[5:-1]))      # a second cut adds up
+        app = restart(app)
+        assert app.audit.damage["missing"] == 4
+        p.write_bytes(b"".join(lines) + b"".join(p.read_bytes().splitlines(keepends=True)[5:]))  # and putting lines back does not hide it
+        assert not restart(app).audit.verify()
+
+
+def test_a_log_from_another_folder_does_not_replace_the_main_log(firm, tmp_path):
+    firm.ask("alice", "m_acme", Q); firm.backup(tmp_path / "copy"); firm.close()
+    copy = App(tmp_path / "copy", firm.keys, HashEmbedder(), honest)
+    for _ in range(4):
+        copy.ask("alice", "m_acme", Q)
+    copy.close()
+    shutil.copy(tmp_path / "copy/audit.jsonl", firm.audit.path)             # every record in it has a real signature
+    assert not restart(firm).audit.verify()
+
+
+def test_a_stop_between_the_record_and_its_number_is_no_attack(firm, monkeypatch):
+    firm.ask("alice", "m_acme", Q)
+    with monkeypatch.context() as m:
+        m.setattr(firm.key_folder, "save_log_end", lambda *a: (_ for _ in ()).throw(Stop()))
+        with pytest.raises(Stop):
+            firm.ask("alice", "m_acme", Q)
+    records = len(firm.audit.records())
+    app = restart(firm)
+    assert app.audit.verify() and not app.audit.damage and "stopped" in " ".join(app.audit.notes) and len(app.audit.records()) == records == 3
+    app.ask("alice", "m_acme", Q); app = restart(app)
+    assert app.audit.verify() and not app.audit.notes                       # said once
+
+
+@pytest.mark.parametrize("half", [b'{"n": 3, "ts": 17', "{\"user\": \"\u9673".encode()[:-1], b"\0" * 50])
+def test_half_a_line_after_a_power_cut_is_no_attack(firm, half):
+    firm.ask("alice", "m_acme", Q); firm.close()
+    with firm.audit.path.open("ab") as f:
+        f.write(half)
+    app = restart(firm)
+    assert app.audit.verify() and not app.audit.damage and "half" in " ".join(app.audit.notes)
+    app.ask("alice", "m_acme", Q); app = restart(app)
+    assert app.audit.verify() and not app.audit.notes and len(app.audit.records()) == 3
+
+
+def test_a_whole_record_without_its_line_break_is_kept(firm):
+    firm.ask("alice", "m_acme", Q); firm.close()
+    p = firm.audit.path; p.write_bytes(p.read_bytes().rstrip())
+    app = restart(firm); app.ask("alice", "m_acme", Q)
+    assert restart(app).audit.verify() and len(app.audit.records()) == 3
+
+
+def test_a_backup_in_its_own_folder_is_no_attack_and_the_main_log_still_passes(firm, tmp_path):
+    firm.ask("alice", "m_acme", Q); firm.backup(tmp_path / "copy"); firm.ask("alice", "m_acme", Q); firm.close()
+    shutil.copytree(tmp_path / "copy", tmp_path / "moved")
+    for place, said in (("copy", "backup"), ("moved", "cannot be checked")):        # the second one was copied by hand
+        app = App(tmp_path / place, firm.keys, HashEmbedder(), honest)
+        assert app.audit.verify() and not app.audit.damage and said in " ".join(app.audit.notes), place
+        app.ask("alice", "m_acme", Q); app = restart(app)
+        assert app.audit.verify() and not app.audit.damage, place
+        app.close()
+    main = restart(firm)
+    assert main.audit.verify() and not main.audit.damage and not main.audit.notes
+    main.close()
+    p = tmp_path / "copy/audit.jsonl"; p.write_bytes(b"".join(p.read_bytes().splitlines(keepends=True)[:-1]))
+    assert App(tmp_path / "copy", firm.keys, HashEmbedder(), honest).audit.damage["missing"] == 1       # a backup has its own end
+
+
+def test_the_log_still_passes_after_a_withdrawal_and_a_restart(firm):
+    firm.ask("alice", "m_acme", Q); firm.revoke("m_acme")
+    app = restart(firm)
+    assert app.audit.verify() and not app.audit.damage and not app.audit.notes and app.audit.records()[-1]["outcome"] == "revoked"
+
+
+def test_a_full_disk_does_not_leave_half_a_record(firm, monkeypatch):
+    firm.ask("alice", "m_acme", Q)
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError):
+            firm.audit.append(user="x", matter=None, outcome="test")
+    firm.ask("alice", "m_acme", Q)
+    assert firm.audit.verify() and restart(firm).audit.verify()
+
+
 # ---- house style (R1 together with R2) ---------------------------------------------------------------------------
 def test_style_follows_team_conflicts_and_erasure(world):
     world.add_style("c_ma", "ma", "Write Clause, Risk, Recommendation.", "partner.ma")

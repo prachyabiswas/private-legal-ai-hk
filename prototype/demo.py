@@ -92,8 +92,19 @@ def build(a):
     if hasattr(emb, "save"):
         emb.only_law()
         emb.save()
+    for note in app.audit.notes:
+        print(f"Note: {note}")
+    warn(app)
     print(f"Ready: {len(app.gate.team_of)} matters ({len(kept)} of them from the run folder), {len(app.authority['chunks'])} law passages, scans read now: {scans}")
     return app
+
+
+def warn(app):
+    if said := app.audit.warning():
+        color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        if color and os.name == "nt":
+            os.system("")                       # switches colours on in the Windows console
+        print(f"{chr(27) + '[91m' if color else ''}WARNING: {said}{chr(27) + '[0m' if color else ''}")
 
 
 def describe(version, author, standing, binding):
@@ -121,7 +132,7 @@ def audit(app, user, code):
     print(f"  {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['ts']))}  {r['user']} on {r['matter']}: {r['outcome']}")
     print(f"  model {st.get('model')}, prompt {st.get('prompt')}, embedder {st.get('embedder')}, reranker {st.get('reranker')}, team {st.get('team')}")
     print(f"  index version {str(st.get('index'))[:12]}, law version {str(st.get('law'))[:12]}, read with {st.get('reader')}")
-    print(f"  log unbroken: {r['chain_valid']}, matter erased later: {r['matter_revoked']}")
+    print(f"  log unbroken: {r['chain_valid']}, this record unchanged: {r['record_valid']}, matter erased later: {r['matter_revoked']}")
     for s in r.get("sources", []):
         what = s["chunk"] if s["kind"] == "authority" else f"document {s['document']}, {clause_name(s['clause'])}{' (' + s['name'] + ')' if 'name' in s else ''}"
         print(f"    {'cited ' if s['cited'] else 'read  '}{what}, dated {s['version'] or 'unknown'}, fingerprint {s['fp'][:12]}: {s['check']}")
@@ -221,6 +232,7 @@ def main():
                 for r in app.audit.records()[-15:]:
                     print(f"  {r['hash'][:12]} {r['outcome']:15} {r['user']} {r['matter'] or ''}")
                 print(f"  log unbroken: {app.audit.verify()}")
+                warn(app)
             elif cmd.startswith("/") and cmd != "/old":
                 print(__doc__)
             else:

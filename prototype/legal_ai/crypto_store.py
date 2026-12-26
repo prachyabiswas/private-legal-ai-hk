@@ -106,10 +106,20 @@ class KeyFolder:
         if not secret.exists():
             write_whole(secret, secrets.token_bytes(32))
         self._secret = secret.read_bytes()
+        self._ends_file = self.folder / "log-ends.json"
+        self._ends = json.loads(self._ends_file.read_text(encoding="utf-8")) if self._ends_file.exists() else {}
 
     def fingerprint(self, kind, text):
         """Stands for a text in the log. Without the key nobody can test a guess, as they could with a plain hash."""
         return hmac.new(self._secret, f"{kind}\0{text}".encode(), hashlib.sha256).hexdigest()
+
+    def log_end(self, run_folder):
+        """Number and hash of the last log record of this run folder. None for a folder that was never used."""
+        return self._ends.get(run_folder)
+
+    def save_log_end(self, run_folder, end):
+        self._ends[run_folder] = end
+        write_whole(self._ends_file, json.dumps(self._ends, ensure_ascii=False, indent=1).encode())
 
     def close(self):
         self._lock.close()

@@ -60,7 +60,7 @@ class App:
             for folder in cut_off.values():     # a new master key made here would lock the matters there for good
                 if folder != self.root and (folder / "matter-keys.enc").exists():
                     raise UnfinishedElsewhere(f"a withdrawal was cut off in {folder}. Start with that run folder first, so that it is finished")
-            self.store, self.audit = MatterStore(self.root, self.key_folder), Audit(self.root / "audit.jsonl")
+            self.store, self.audit = MatterStore(self.root, self.key_folder), Audit(self.root / "audit.jsonl", self.key_folder, self._lock)
             for m in cut_off:
                 self._finish(m, stopped=True)
             self._backup_after_withdrawal()
@@ -390,6 +390,7 @@ class App:
                 shutil.rmtree(part)
             part.mkdir(parents=True)
             matters = self.store.copy_to(part)
+            self.key_folder.save_log_end(os.path.normcase(str(folder)), {**self.audit.end(), "backup": time.time()})   # its log ends here
             if folder.exists():
                 folder.rmdir()
             os.rename(part, folder)
@@ -415,7 +416,7 @@ class App:
     @staticmethod
     def _other_records(matter):
         """The log without the records of this matter, which stay on purpose."""
-        return lambda raw: b"\n".join(x for x in raw.splitlines() if x.strip() and json.loads(x).get("matter") != matter)
+        return lambda raw: b"\n".join(x for x in raw.split(b"\n") if (Audit._parse(x) or {}).get("matter") != matter)
 
     @staticmethod
     def _other_lines(matter):

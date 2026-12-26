@@ -14,7 +14,7 @@ import numpy as np
 from . import erase
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
-from .gate import Gate, Withdrawn, number
+from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
 from .ingest import make_chunks, norm
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .seed import reader_version
@@ -202,13 +202,22 @@ class App:
     def _style_fits(self, note_from, matter, user):
         return not any(frozenset((note_from, m)) in self.gate.conflicts for m in {matter, *self.gate.history.get(user, ())})
 
+    def _team(self, matter):
+        """The team of a matter, also after its withdrawal. None if there is no such matter."""
+        return self.gate.team_of.get(matter) or self._styles.get(matter) or self.gate.withdrawn.get(matter, {}).get("team")
+
+    def _names(self, user, matter):
+        """For the log. A name or a number that we do not know can be any typed text, such as the name of a client."""
+        known = user in self.gate.users or user in self.gate.history or user in PARTNERS or user == RISK_PARTNER
+        return {"user": user if known else "unknown", "matter": matter if matter in self.gate.withdrawn or self._team(matter) else None}
+
     def papers(self, user, matter):
         """The version list of one matter: what each paper is, who wrote it and whether it binds."""
         with self._lock:
             try:
                 self.gate.check(user, matter)
             except PermissionError:
-                self.audit.append(user=user, matter=matter, outcome="denied")
+                self.audit.append(**self._names(user, matter), outcome="denied")
                 raise
             first = {}
             for c in self.store.load(matter)["chunks"]:
@@ -236,7 +245,7 @@ class App:
 
     def check(self, user, matter, text, quote):
         """Puts one claim through the citation check, against every passage that holds the quote. None if it passes, or the reason."""
-        who = {"user": user, "matter": matter, "q": self.key_folder.fingerprint("claim", f"{text}|{quote}")}
+        who = {**self._names(user, matter), "q": self.key_folder.fingerprint("claim", f"{text}|{quote}")}
         with self._lock:
             try:
                 self.gate.check(user, matter)
@@ -272,7 +281,7 @@ class App:
     # ---- the request --------------------------------------------------------------------------------------------
     def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3):
         fingerprint = self.key_folder.fingerprint
-        who = {"user": user, "matter": matter, "q": fingerprint("question", question)}
+        who = {**self._names(user, matter), "q": fingerprint("question", question)}
         try:
             with self._lock:
                 self.gate.check(user, matter)   # one matter per request: no cross-matter or aggregate questions
@@ -325,18 +334,59 @@ class App:
         return {**which, "fp": self._passage(c), "kind": c["kind"], "version": c["eff_from"], "superseded": c["superseded"], "flagged": c["flagged"]}
 
     # ---- changes ------------------------------------------------------------------------------------------------
-    def grant(self, user, matter):
+    # `by` is the name of the person who recorded the change
+    def grant(self, user, matter, by="system"):
         """Open a matter to a lawyer. Refused across a conflict, also with a matter from an earlier team."""
         with self._lock:
             try:
                 self.gate.grant(user, matter)
             except PermissionError:
-                self.audit.append(user=user, matter=matter, outcome="grant_refused")
+                self.audit.append(**self._names(user, matter), outcome="grant_refused", by=by)
                 raise
             self._save()
-            self.audit.append(user=user, matter=matter, outcome="granted")
+            self.audit.append(user=user, matter=matter, outcome="granted", by=by)
 
-    def move_team(self, user, team):
+    def _known(self, matter):
+        """The matter number as we write it, for any spelling."""
+        name = next((m for m in {*self._matters(), *self.gate.withdrawn} if number(m) == number(matter)), None)
+        if not name:
+            raise ValueError("there is no matter with this number")
+        return name
+
+    def add_conflict(self, a, b, by="system"):
+        """A conflict that is found later. Returns the lawyers who had opened both: both matters are closed to them at once,
+        also for an answer that is being written, until risk.partner decides."""
+        with self._lock:
+            a, b = self._known(a), self._known(b)
+            if a == b or frozenset((a, b)) in self.gate.conflicts:
+                raise ValueError("a matter cannot conflict with itself" if a == b else "this conflict is recorded already")
+            self.gate.add_conflict(a, b)
+            both = sorted(u for u in self.gate.users if {a, b} <= self.gate.history.get(u, set()))
+            self._ended.update(both)
+            self._save()
+            self.audit.append(user="system", matter=a, others=[b], outcome="conflict", by=by)
+            return both
+
+    def decide(self, by, user, matter):
+        """risk.partner gives a lawyer one side of a conflict back. Returns the matters that stay closed."""
+        with self._lock:
+            if by != RISK_PARTNER:
+                self.audit.append(**self._names(by, matter), outcome="denied")
+                raise PermissionError(f"only {RISK_PARTNER} decides which matter a lawyer gets back")
+            matter = self._known(matter)
+            against = self.gate.decide(user, matter)
+            self._ended[user] += 1
+            self._save()
+            self.audit.append(user=user, matter=matter, others=against, outcome="decided", by=by)
+            return against
+
+    def open_to(self, user):
+        """(matters that are open to this lawyer, matters that a conflict closes until a decision)"""
+        with self._lock:
+            has = sorted(self.gate.users[user]["matters"])
+            return [m for m in has if self._may_open(user, m)], [m for m in has if self.gate.closed(user, m)]
+
+    def move_team(self, user, team, by="system"):
         """The session ends at once, also if the lawyer comes back a moment later."""
         with self._lock:
             if user not in self.gate.users:
@@ -348,36 +398,35 @@ class App:
             self.gate.move_team(user, team)
             self._ended[user] += 1
             self._save()
-            self.audit.append(user=user, matter=None, outcome="moved", team=team)
+            self.audit.append(user=user, matter=None, outcome="moved", team=team, by=by)
 
-    def offboard(self, user):
+    def offboard(self, user, by="system"):
         with self._lock:
+            if user not in self.gate.users:
+                raise ValueError("there is no lawyer with this name")
             self.gate.offboard_user(user)
             self._ended[user] += 1
             self._save()
-            self.audit.append(user=user, matter=None, outcome="left_firm")
+            self.audit.append(user=user, matter=None, outcome="left_firm", by=by)
 
-    def revoke(self, matter):
+    def revoke(self, matter, by="system"):
         """Client withdraws a matter: access, key, encrypted data, memory and learned style go together. Returns the seconds."""
         with self._one_withdrawal:
             with self._lock:
-                line = next((m for m in self.gate.withdrawn if number(m) == number(matter)), None)
-                if line and self.gate.withdrawn[line]["finished"]:
-                    raise ValueError(f"{line} was already withdrawn")
-                name = line or next((m for m in self._matters() if number(m) == number(matter)), None)
-                if not name:
-                    raise ValueError("there is no matter with this number")
-            secs = self._finish(name)
+                name = self._known(matter)
+                if self.gate.withdrawn.get(name, {}).get("finished"):
+                    raise ValueError(f"{name} was already withdrawn")
+            secs = self._finish(name, by=by)
             with self._lock:
                 self._backup_after_withdrawal()
             return secs
 
-    def _finish(self, matter, stopped=False):
+    def _finish(self, matter, stopped=False, by="system"):
         """The whole withdrawal. Each step may run twice: after a stop, the next start runs it again from the top.
         The waiting for the model server is done without the lock: the running answers need it to finish."""
         start = time.perf_counter()
         with self._lock:
-            result = self._close_and_erase(matter)
+            result = self._close_and_erase(matter, by)
         server = self._empty_the_model_server()
         with self._lock:
             return self._certify(matter, start, stopped, server, **result)
@@ -397,12 +446,12 @@ class App:
                 self._held -= 1
                 self._model.notify_all()
 
-    def _close_and_erase(self, matter):
+    def _close_and_erase(self, matter, by):
         papers, style = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style"))
         chunks = papers["chunks"] + style["chunks"]
         sealed = self.store.sealed(matter) if matter in self.store.matters() else []
         needles = erase.traces(chunks, papers["vecs"], sealed, self.store.key_of(matter))
-        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "papers": len({c["doc"] for c in papers["chunks"]}),
+        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "by": by, "team": self._team(matter), "papers": len({c["doc"] for c in papers["chunks"]}),
                                     "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"]), "questions": len(sealed)})
         self._styles.pop(matter, None)
         self._save()                            # from here on it is withdrawn, also if the computer stops now
@@ -421,7 +470,7 @@ class App:
 
     def _certify(self, matter, start, stopped, server, looked, found, others, traces):
         secs = time.perf_counter() - start
-        rec = self.audit.append(user="system", matter=matter, outcome="revoked", seconds=round(secs, 4),
+        rec = self.audit.append(user="system", matter=matter, outcome="revoked", by=self.gate.withdrawn[matter].get("by"), seconds=round(secs, 4),
                                 search={"files": looked, "found": len(found)}, model_memory_cleared=server and server["cleared"])
         text = erase.certificate(matter, self.gate.withdrawn[matter], {
             "finished": rec["ts"], "seconds": secs, "stopped": stopped, "model_server": server, "looked": looked, "found": found,
@@ -478,7 +527,10 @@ class App:
     @staticmethod
     def _other_records(matter):
         """The log without the records of this matter, which stay on purpose."""
-        return lambda raw: b"\n".join(x for x in raw.split(b"\n") if (Audit._parse(x) or {}).get("matter") != matter)
+        def names(line):
+            rec = Audit._parse(line) or {}
+            return [rec.get("matter"), *rec.get("others", [])]
+        return lambda raw: b"\n".join(x for x in raw.split(b"\n") if matter not in names(x))
 
     @staticmethod
     def _other_lines(matter):
@@ -497,16 +549,33 @@ class App:
         return (self.root / "certificates" / f"{name}.txt").read_text(encoding="utf-8")
 
     # ---- what a partner sees later ---------------------------------------------------------------------------------
-    def reconstruct(self, code, user=None):
+    def _record(self, code, user):
+        """One audit record, for risk.partner and for the partner of that matter's team. For anyone else the refusal does not
+        say whether there is such a record."""
+        try:
+            rec = self.audit.reconstruct(code)
+        except KeyError:
+            if user == RISK_PARTNER:
+                raise
+            rec = {}
+        if user != RISK_PARTNER and not self._leads(user, rec.get("matter"), *rec.get("others", [])):
+            self.audit.append(**self._names(user, None), outcome="audit_refused")
+            raise PermissionError(f"{user} may not open this audit record")
+        return rec
+
+    def _leads(self, user, *matters):
+        return user in PARTNERS and PARTNERS[user] in map(self._team, matters)
+
+    def reconstruct(self, code, user):
         """One request as it was. Each source is checked against the text still held in the office. After a withdrawal the
-        document number, clause, date and fingerprint of a client passage stay. Names of papers only for who may open the matter."""
-        rec = self.audit.reconstruct(code)
+        document number, clause, date and fingerprint of a client passage stay. Names of papers only for the partner of the team."""
+        rec = self._record(code, user)
         with self._lock:
             law, own = {c["id"]: c for c in self.authority["chunks"]}, {}
             if rec["matter"] in self.gate.team_of:
                 for c in {c["pid"]: c for c in self.store.load(rec["matter"])["chunks"]}.values():
                     own.setdefault((c["doc_no"], c["clause"]), {})[self._passage(c)] = c
-            may_open = self._may_open(user, rec["matter"])
+            may_open = self._leads(user, rec["matter"])
             notes = {self.key_folder.fingerprint("matter", m): m for m in self._styles}
         rec["style_notes"] = [notes.get(fp, "withdrawn since") for fp in rec.get("state", {}).get("style", [])]
         for s in rec.get("sources", []):
@@ -529,13 +598,13 @@ class App:
             return False
 
     def open_sealed(self, user, code):
-        """The question and the answer of an earlier request, for who may open the matter now. After a withdrawal for nobody."""
-        rec = self.audit.reconstruct(code)
+        """The question and the answer of an earlier request, for the partner of the team. After a withdrawal for nobody."""
+        rec = self._record(code, user)
         who = {"user": user, "matter": rec["matter"], "of": rec["hash"][:24]}
         with self._lock:
-            if not self._may_open(user, rec["matter"]):
+            if not self._leads(user, rec["matter"]) or rec["matter"] in self.gate.withdrawn:
                 self.audit.append(**who, outcome="denied")
-                raise PermissionError(f"{user} may not open {rec['matter']}")
+                raise PermissionError("only the partner of the team opens the question and the answer, until the matter is withdrawn")
             found = [s for s in self.store.sealed(rec["matter"]) if s["id"] == rec.get("sealed")]
             if not found:
                 raise KeyError("this request has no sealed question")
@@ -545,13 +614,9 @@ class App:
     def compare(self, user, code, text):
         """Is this the text that was read then? `text` comes from the firm's own copy of a paper. It is a match if every passage
         that was read from that paper is in it. Works after a withdrawal, because the fingerprints and their key stay."""
-        rec = self.audit.reconstruct(code)
+        rec = self._record(code, user)
         who = {"user": user, "matter": rec["matter"], "of": rec["hash"][:24]}
         with self._lock:
-            withdrawn = rec["matter"] in self.gate.withdrawn        # then nobody has access, and any lawyer of the firm may compare
-            if not (user in self.gate.users if withdrawn else self._may_open(user, rec["matter"])):
-                self.audit.append(**who, outcome="denied")
-                raise PermissionError(f"{user} may not compare papers of {rec['matter']}")
             here = {self._passage(c) for c in make_chunks("compare", "file", text)}
             papers = {}
             for s in rec.get("sources", []):

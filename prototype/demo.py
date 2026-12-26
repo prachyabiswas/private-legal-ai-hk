@@ -6,15 +6,18 @@
 
 Then type a question, or a command:
   /as amy.wong M-2025-014     work as this lawyer on this matter
+  /as partner.ma              a partner needs no matter: partner.ma, partner.dr, partner.emp, partner.ip or risk.partner
   /old <question>             the same, with superseded drafts included and marked
   /papers                     the papers of this matter: version, date, author and status
   /check <claim> | <quote>    put a claim through the citation check: kept, or the reason why it is removed
   /move edward.tam dr         a lawyer changes team
   /grant edward.tam M-2025-022   open a matter to a lawyer (refused across a conflict)
   /leave edward.tam           a lawyer leaves the firm
+  /conflict M-2025-014 M-2025-033   a conflict found later: closes both to every lawyer who had opened both
+  /decide amy.wong M-2025-014       risk.partner gives one of them back. Only after /as risk.partner
   /revoke M-2025-014          the client withdraws the matter: shows the deletion certificate
   /backup <new folder>        copy the run folder, without the keys. Start with --run-dir <folder> to use it
-  /audit <first characters>   reconstruct an earlier request
+  /audit <first characters>   reconstruct an earlier request. Only for risk.partner and the partner of that team
   /compare <code> <file>      is the firm's own copy of a paper the text that was read then?
   /who   /log   /help   /quit
 """
@@ -28,6 +31,7 @@ from pathlib import Path
 
 from legal_ai.app import App, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
+from legal_ai.gate import PARTNERS, RISK_PARTNER
 from legal_ai.llm import HOST, MODEL, forget, ollama_generate
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
@@ -190,7 +194,7 @@ class Demo:
         self.app, self.user, self.matter = app, "amy.wong", "M-2025-014"
 
     def prompt(self):
-        return f"{self.user} @ {self.matter}> " if self.user else "signed out> "
+        return f"{self.user} @ {self.matter}> " if self.matter else f"{self.user or 'signed out'}> "
 
     def sign_out(self, user):
         if user == self.user:
@@ -215,22 +219,31 @@ class Demo:
     def command(self, cmd, rest, line):
         app, args = self.app, rest.split()
         if cmd == "/as":
-            self.user, self.matter = args
+            partner = args[:1] and (args[0] in PARTNERS or args[0] == RISK_PARTNER)
+            if len(args) != (1 if partner else 2):
+                raise ValueError("a partner needs no matter: /as partner.ma" if partner else "name the lawyer and the matter: /as amy.wong M-2025-014")
+            self.user, self.matter = (args + [None])[:2]
         elif cmd == "/move":
-            app.move_team(*args)
+            app.move_team(*args, by=RISK_PARTNER)
             print(f"  {args[0]} is now in {args[1]} and keeps no access to the old team's matters")
             self.sign_out(args[0])
         elif cmd == "/grant":
-            app.grant(*args)
+            app.grant(*args, by=RISK_PARTNER)
             print(f"  {args[0]} may now open {args[1]}")
+        elif cmd == "/conflict":
+            both = app.add_conflict(*args, by=RISK_PARTNER)
+            print(f"  {args[0]} and {args[1]} conflict. " + (f"Both are closed to {', '.join(both)} until {RISK_PARTNER} decides" if both else "No lawyer had opened both"))
+        elif cmd == "/decide":
+            closed = app.decide(self.user, *args)
+            print(f"  {args[0]} gets {args[1]} back. {', '.join(closed)} stays closed to {args[0]}")
         elif cmd == "/leave":
-            app.offboard(args[0])
+            app.offboard(args[0], by=RISK_PARTNER)
             print(f"  {args[0]} has no access")
             self.sign_out(args[0])
         elif cmd == "/revoke":
             if app.forget_model:
                 print("  The running answers finish first, then the model server empties its memory. This can take a moment ...")
-            app.revoke(args[0])
+            app.revoke(args[0], by=RISK_PARTNER)
             print("  " + app.certificate(args[0]).replace("\n", "\n  "))
             print(f"  new backup: {app.last_backup}. Older ones do not open any more" if app.last_backup else
                   "  WARNING: no new backup was made, and older ones do not open any more. Use /backup <folder>")
@@ -238,10 +251,12 @@ class Demo:
             print(f"  backup made: {app.backup(rest)}" if rest else "  /backup <new folder>")
         elif cmd == "/who":
             for u, d in app.gate.users.items():
-                print(f"  {u:14} {d['team']:4} {', '.join(sorted(d['matters'])) or '-'}")
+                has, closed = app.open_to(u)
+                print(f"  {u:14} {d['team']:4} {', '.join(has) or '-'}{'   closed by a conflict: ' + ', '.join(closed) if closed else ''}")
         elif cmd == "/log":
             for r in app.audit.records()[-15:]:
-                print(f"  {r['hash'][:12]} {r['outcome']:15} {r['user']} {r['matter'] or ''}")
+                by = f", recorded by {r['by']}" if r.get("by") else ""
+                print(f"  {r['hash'][:12]} {r['outcome']:15} {r['user']} {' and '.join([r['matter'] or '', *r.get('others', [])])}{by}")
             print(f"  log unbroken: {app.audit.verify()}")
             warn(app)
         elif cmd.startswith("/") and cmd not in ("/audit", "/compare", "/check", "/papers", "/old"):
@@ -253,6 +268,8 @@ class Demo:
         elif cmd == "/compare":
             code, _, file = rest.partition(" ")
             compare(app, self.user, code, file.strip())
+        elif not self.matter:
+            print(f"  {self.user} opens audit records with /audit <code>. For a question, sign in with /as <lawyer> <matter>")
         elif cmd == "/check":
             why = app.check(self.user, self.matter, *(s.strip() for s in rest.split("|", 1)))
             print(f"  removed: {why}" if why else "  kept")

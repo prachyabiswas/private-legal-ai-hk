@@ -63,6 +63,7 @@ def certificate(matter, line, r):
     lines = ["DELETION CERTIFICATE", "",
              f"Matter:      {matter}",
              f"Withdrawn:   {day(line['time'])}",
+             f"Recorded by: {line.get('by', 'not known')}",
              f"Finished:    {day(r['finished'])}",
              f"Time taken:  {r['seconds']:.2f} seconds" + (". The program had stopped, and the withdrawal was finished at the next start" if r["stopped"] else ""), "",
              "Deleted:",

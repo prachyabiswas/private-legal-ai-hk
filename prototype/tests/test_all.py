@@ -191,7 +191,7 @@ def test_style_from_a_matter_against_the_lawyers_old_matter_is_left_out(world):
         app.generate = lambda q, s, style="": world.seen.update(style=style) or honest(q, s)
         code = app.ask("alice", "m_beta", "delivery")["audit_hash"]
         assert "Start each entry" in world.seen["style"] and "pleaded fact." not in world.seen["style"]
-        assert app.reconstruct(code)["style_notes"] == ["c_fine"]
+        assert app.reconstruct(code, "risk.partner")["style_notes"] == ["c_fine"]
         app.ask("bob", "m_beta", "delivery")
         assert "Mark each pleaded fact." in world.seen["style"]             # he never worked on the other side
         world = app
@@ -248,6 +248,176 @@ def test_the_demo_signs_a_lawyer_out_after_a_move(world, capsys):
         assert "/as" in capsys.readouterr().out and len(world.audit.records()) == records
     d.do("/as bob m_beta"); d.do("/leave bob")
     assert "bob" not in d.prompt()
+
+
+# ---- a conflict that is found later (R2) --------------------------------------------------------------------------
+@pytest.fixture
+def two(firm):
+    """alice has opened m_acme and m_new. carl has only m_acme, and dora only m_new."""
+    firm.add_matter("m_new", "ma", make_chunks("m_new", "note", "The litigation about NEW-FACT needs a warranty."))
+    firm.gate.add_user("dora", "ma"); firm.grant("alice", "m_new"); firm.grant("dora", "m_new")
+    return firm
+
+
+def refused(app, user, matter):
+    with pytest.raises(PermissionError) as e:
+        app.ask(user, matter, Q)
+    return type(e.value) is PermissionError and str(e.value) == f"{user} may not open {matter}"
+
+
+def test_new_conflict_closes_both_matters_until_the_partner_decides(two):
+    assert two.add_conflict("m_acme", "M-NEW", by="risk.partner") == ["alice"]
+    for app in (two, restart(two)):
+        assert refused(app, "alice", "m_acme") and refused(app, "alice", "m_new")
+        assert app.ask("carl", "m_acme", Q)["answer"] and app.ask("dora", "m_new", Q)["answer"]
+        for user, matter in (("alice", "m_acme"), ("alice", "m_new"), ("carl", "m_new")):
+            with pytest.raises(PermissionError, match="information barrier"):               # a normal grant does not solve it
+                app.grant(user, matter)
+    for user in ("alice", "partner.ma", "partner.dr", "system", None):
+        with pytest.raises(PermissionError, match="risk.partner"):
+            app.decide(user, "alice", "m_acme")
+    assert refused(app, "alice", "m_acme")
+    assert app.decide("risk.partner", "alice", "m_acme") == ["m_new"]
+    for app in (app, restart(app)):
+        assert app.ask("alice", "m_acme", Q)["answer"] and refused(app, "alice", "m_new")
+        with pytest.raises(PermissionError):
+            app.grant("alice", "m_new")
+    app.add_matter("m_third", "ma", make_chunks("m_third", "d", "Something about litigation."))
+    app.grant("alice", "m_third"); app.add_conflict("m_acme", "m_third")
+    assert refused(app, "alice", "m_acme") and refused(app, "alice", "m_third")             # the decision was about the other conflict only
+    app.decide("risk.partner", "alice", "m_third")
+    assert app.ask("alice", "m_third", Q)["hits"] and refused(app, "alice", "m_acme") and refused(app, "alice", "m_new")
+
+
+def test_a_decision_only_gives_back_what_the_lawyer_had(two):
+    with pytest.raises(ValueError):
+        two.decide("risk.partner", "alice", "m_acme")                       # there is no conflict yet
+    for a, b in (("m_acme", "m_acme"), ("m_acme", "m_typo"), ("m_acme", "m_beta")):          # the same, unknown, known already
+        with pytest.raises(ValueError):
+            two.add_conflict(a, b)
+    two.add_conflict("m_acme", "m_new")
+    for user, matter in (("carl", "m_new"), ("nobody", "m_acme"), ("alice", "m_typo")):
+        with pytest.raises(ValueError):
+            two.decide("risk.partner", user, matter)
+    two.move_team("alice", "dr")
+    with pytest.raises(PermissionError):
+        two.decide("risk.partner", "alice", "m_acme")
+    two.move_team("alice", "ma"); two.decide("risk.partner", "alice", "m_new")
+    assert refused(two, "alice", "m_acme") and two.ask("alice", "m_new", Q)["answer"]
+    two.revoke("m_new")
+    assert refused(two, "alice", "m_acme")                                  # she still knows the other side
+    two.decide("risk.partner", "alice", "m_acme")
+    app = restart(two)
+    assert app.ask("alice", "m_acme", Q)["answer"]
+    app.revoke("m_acme")                                                    # and the decision leaves nothing in the saved access
+    assert "Nothing of this matter was found" in app.certificate("m_acme")
+    state = json.loads(app.key_folder.file.read_text(encoding="utf-8")); state["withdrawn"].clear()
+    assert not re.search("m_acme|m_new", json.dumps(state))
+
+
+@pytest.mark.parametrize("then_decided", [False, True])
+def test_a_conflict_withholds_the_answer_that_is_being_written(two, then_decided):
+    def change():
+        two.add_conflict("m_acme", "m_new")
+        if then_decided:
+            two.decide("risk.partner", "alice", "m_acme")
+    assert isinstance(while_writing(two, change, "alice", "m_acme", Q), PermissionError)
+    assert two.audit.records()[-1]["outcome"] == "withheld"
+
+
+def test_a_conflict_does_not_stop_a_lawyer_with_one_side_but_stops_the_style_of_the_other(two):
+    two.add_style("c_old", "ma", "Use short sentences.", "partner.ma")
+    assert while_writing(two, lambda: two.add_conflict("m_acme", "m_new"), "carl", "m_acme", Q)["answer"]
+    assert isinstance(while_writing(two, lambda: two.add_conflict("m_acme", "c_old"), "carl", "m_acme", Q), PermissionError)
+    assert two._style_for("ma", "m_acme", "carl")[1] == ["m_acme"]
+
+
+def test_style_notes_are_checked_against_every_matter_of_the_lawyer(small, tmp_path):
+    seen = []
+    app = App(tmp_path / "run", tmp_path / "keys", HashEmbedder(), lambda q, h, s: seen.append(s) or quote_only(q, h))
+    load_core(app, small)
+    app.ask("amy.wong", "M-2025-014", "What is the current indemnity cap?"); app.ask("brian.lee", "M-2025-014", "What is the current indemnity cap?")
+    note = "State the liability cap before the claim period."                # from C-2023-017, which conflicts with her M-2025-033
+    assert note not in seen[0] and "Risk notes use three short lines" in seen[0] and note in seen[1]
+
+
+def test_a_lawyer_sees_the_same_refusal_for_closed_withdrawn_and_unknown(two):
+    two.add_conflict("m_acme", "m_new")
+    said = {}
+    for kind, matter in (("closed", "m_acme"), ("unknown", "Lau_v_Lantern"), ("another team", "m_beta"), ("withdrawn", "m_new")):
+        if kind == "withdrawn":
+            two.revoke("m_new")
+        said[kind] = []
+        for do in (lambda: two.ask("alice", matter, Q), lambda: two.papers("alice", matter), lambda: two.check("alice", matter, "a", "b")):
+            with pytest.raises(PermissionError) as e:
+                do()
+            said[kind].append((type(e.value), str(e.value).replace(matter, "X")))
+    assert said["closed"] == said["unknown"] == said["another team"] == said["withdrawn"]
+    assert "Lantern" not in two.audit.path.read_text(encoding="utf-8")       # typed text that is no matter number stays out of the log
+
+
+# ---- partners ------------------------------------------------------------------------------------------------------
+def test_only_risk_partner_and_the_partner_of_the_team_open_an_audit_record(two):
+    code = two.ask("alice", "m_acme", Q)["audit_hash"]
+    other = two.ask("bob", "m_beta", "delivery")["audit_hash"]
+    two.move_team("carl", "dr"); moved = two.audit.records()[-1]["hash"]
+    for step in (lambda: None, lambda: two.revoke("m_acme"), lambda: None):
+        step()
+        for user in ("risk.partner", "partner.ma"):
+            assert two.reconstruct(code, user)["user"] == "alice"
+        said = set()
+        for user, c in (("alice", code), ("partner.dr", code), ("partner.emp", code), (None, code), ("nobody", code), ("partner.ma", other), ("partner.ma", moved), ("partner.ma", "ffff")):
+            with pytest.raises(PermissionError) as e:
+                two.reconstruct(c, user)
+            said.add(str(e.value).replace(str(user), "X"))
+            assert two.audit.records()[-1]["outcome"] == "audit_refused"
+        assert len(said) == 1                                               # also for a record that does not exist
+        two = restart(two)
+    assert two.reconstruct(moved, "risk.partner")["outcome"] == "moved"
+    with pytest.raises(ValueError):
+        two.gate.add_user("partner.ma", "ma")                               # a role is not a lawyer of the dataset
+
+
+def test_the_log_names_who_recorded_a_change(two):
+    by = {"by": "risk.partner"}
+    two.add_conflict("m_acme", "m_new", **by); two.decide("risk.partner", "alice", "m_acme")
+    two.move_team("dora", "dr", **by); two.add_matter("m_dr", "dr", make_chunks("m_dr", "d", "Some words here.")); two.grant("dora", "m_dr", **by)
+    with pytest.raises(PermissionError):
+        two.grant("carl", "m_new", **by)
+    two.revoke("m_new", **by); two.offboard("carl", **by)
+    found = {r["outcome"]: r.get("by") for r in two.audit.records()}
+    assert {k: found[k] for k in ("conflict", "decided", "moved", "granted", "grant_refused", "revoked", "left_firm")} == dict.fromkeys(
+        ("conflict", "decided", "moved", "granted", "grant_refused", "revoked", "left_firm"), "risk.partner")
+    assert "risk.partner" in two.certificate("m_new") and "Nothing of this matter was found" in two.certificate("m_new")
+
+
+def test_who_recorded_a_withdrawal_is_known_after_a_stop(two, monkeypatch):
+    monkeypatch.setattr(two.store, "erase", lambda *a: (_ for _ in ()).throw(Stop()))
+    with pytest.raises(Stop):
+        two.revoke("m_new", by="risk.partner")
+    app = restart(two)
+    assert app.audit.records()[-1]["by"] == "risk.partner" and "risk.partner" in app.certificate("m_new")
+
+
+def test_conflict_and_decision_in_the_demo(two, capsys):
+    d = demo.Demo(two); d.do("/as alice m_acme")
+
+    def out(line):
+        capsys.readouterr(); d.do(line)
+        return capsys.readouterr().out
+    code = two.ask("alice", "m_acme", Q)["audit_hash"][:12]
+    assert "alice" in out("/conflict m_acme m_new") and "REFUSED: alice may not open m_acme" in out(Q)
+    assert "REFUSED" in out("/decide alice m_acme") and "REFUSED" in out(f"/audit {code}")       # she cannot decide for herself
+    assert "m_acme" in out("/who").split("alice")[1].split("\n")[0]
+    d.do("/as risk.partner")
+    assert d.prompt() == "risk.partner> " and "m_new stays closed" in out("/decide alice m_acme")
+    assert "/as" in out(Q)                                                  # a partner asks nothing
+    d.do("/as partner.ma")
+    assert d.prompt() == "partner.ma> " and f"sealed question: {Q}" in out(f"/audit {code}")
+    assert "matter" in out("/as alice") and d.prompt() == "partner.ma> "
+    assert "risk.partner" in out("/log")
+    records = {r["outcome"]: r.get("by") for r in two.audit.records()}
+    assert records["conflict"] == records["decided"] == "risk.partner"
 
 
 # ---- run folder and key folder ------------------------------------------------------------------------------------
@@ -316,7 +486,7 @@ def test_fresh_deletes_only_the_three_folders_of_the_demo(home, tmp_path):
 # ---- erasure and audit (R2, R4) ----------------------------------------------------------------------------------
 def test_revocation_erases_and_audit_survives(world):
     h = world.ask("alice", "m_acme", Q)["audit_hash"]
-    before = world.reconstruct(h)
+    before = world.reconstruct(h, "risk.partner")
     assert {s["check"] for s in before["sources"]} == {"text unchanged"} and not before["matter_revoked"]
     assert world.revoke("m_acme") < 15 * 60
     assert not list(world.store.data.glob("m_acme*")) and "m_acme" not in world.store.matters()
@@ -325,7 +495,7 @@ def test_revocation_erases_and_audit_survives(world):
         world.ask("alice", "m_acme", Q)
     with pytest.raises(KeyError):
         world.store.load("m_acme")
-    after = world.reconstruct(h[:12])
+    after = world.reconstruct(h[:12], "risk.partner")
     assert after["chain_valid"] and after["matter_revoked"] and after["user"] == "alice"
     assert after["state"] == before["state"] and [s["fp"] for s in after["sources"]] == [s["fp"] for s in before["sources"]]
     assert {s["check"] for s in after["sources"]} == {"erased", "text unchanged"}      # client text gone, public law still there
@@ -366,7 +536,7 @@ def test_audit_state_changes_when_the_law_text_changes(world, tmp_path):
     other = App(tmp_path / "run_b", tmp_path / "keys_b", HashEmbedder(), honest)
     other.add_authority(make_authority_chunks("cap71_en", LAW.replace("insurance", "carriage")))
     other._law_index()
-    assert world.reconstruct(a)["state"]["law"] != other._law_sha
+    assert world.reconstruct(a, "risk.partner")["state"]["law"] != other._law_sha
 
 
 # ---- the withdrawn list and saved access --------------------------------------------------------------------------
@@ -742,10 +912,10 @@ def asked(small, tmp_path):
 
 def test_partner_sees_document_clause_and_date_after_withdrawal(asked, small):
     app, code = asked
-    before = app.reconstruct(code, "amy.wong")
+    before = app.reconstruct(code, "partner.ma")
     app.revoke("M-2025-014")
     app = restart(app); app.add_authority(make_authority_chunks("cap71_en", LAW)); load_core(app, small)
-    r = app.reconstruct(code, "amy.wong")
+    r = app.reconstruct(code, "partner.ma")
     assert (r["user"], r["matter"], r["outcome"], r["chain_valid"], r["matter_revoked"]) == ("amy.wong", "M-2025-014", "answered", True, True)
     assert abs(r["ts"] - time.time()) < 600 and r["ts"] == before["ts"]
     cited, = [s for s in r["sources"] if s["cited"]]
@@ -763,7 +933,7 @@ def test_the_log_holds_no_text_no_file_name_and_no_plain_hash(asked, small):
     app, code = asked
     chunks = app.store.load("M-2025-014")["chunks"]
     app.check("amy.wong", "M-2025-014", "The cap is 10%.", "is capped at ten per cent (10%)")
-    app.open_sealed("amy.wong", code)
+    app.open_sealed("partner.ma", code)
     for step in (lambda: None, lambda: app.revoke("M-2025-014")):
         step()
         log = app.audit.path.read_text(encoding="utf-8")
@@ -789,17 +959,18 @@ def test_the_question_and_the_clause_have_a_keyed_fingerprint(asked, small, tmp_
 def test_the_question_and_answer_are_sealed_until_the_withdrawal(asked, small, tmp_path):
     app, code = asked
     app = restart(app); load_core(app, small)
-    sealed = app.open_sealed("brian.lee", code)                             # on the same matter
+    sealed = app.open_sealed("partner.ma", code)
     assert sealed["question"] == CAP_Q and "10%" in sealed["answer"][0]["quote"]
-    assert app.audit.records()[-1]["outcome"] == "opened" and app.audit.records()[-1]["user"] == "brian.lee"
-    with pytest.raises(PermissionError):
-        app.open_sealed("carol.cheng", code)
+    assert app.audit.records()[-1]["outcome"] == "opened" and app.audit.records()[-1]["user"] == "partner.ma"
+    for user in ("carol.cheng", "amy.wong", "partner.dr", "risk.partner"):
+        with pytest.raises(PermissionError):
+            app.open_sealed(user, code)
     assert not any(CAP_Q.encode() in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file() and p.name != "in-use")
-    assert not [s for s in app.reconstruct(code, "carol.cheng")["sources"] if s["kind"] == "matter" and "name" in s]     # nor the names of the papers
+    assert not [s for s in app.reconstruct(code, "risk.partner")["sources"] if s["kind"] == "matter" and "name" in s]     # nor the names of the papers
     app.backup(tmp_path / "copy")
     app.revoke("M-2025-014")
     assert "1 sealed question" in app.certificate("M-2025-014") and not list(app.store.data.glob("M-2025-014*"))
-    for user in ("amy.wong", "brian.lee"):
+    for user in ("amy.wong", "partner.ma", "risk.partner"):
         with pytest.raises(PermissionError):
             app.open_sealed(user, code)
 
@@ -809,7 +980,7 @@ def test_a_half_written_sealed_question_does_not_spoil_the_next_one(asked):
     f = next(app.store.data.glob("M-2025-014.asked*"))
     f.write_bytes(f.read_bytes() + b"gAAAAhalf a li")
     new = app.ask("amy.wong", "M-2025-014", "What does the memo say about staff?")["audit_hash"]
-    assert app.open_sealed("amy.wong", code)["question"] == CAP_Q and "staff" in app.open_sealed("amy.wong", new)["question"]
+    assert app.open_sealed("partner.ma", code)["question"] == CAP_Q and "staff" in app.open_sealed("partner.ma", new)["question"]
 
 
 @pytest.mark.parametrize("withdrawn", [False, True])
@@ -818,17 +989,18 @@ def test_the_file_of_the_firm_is_compared_with_the_fingerprint(asked, small, wit
     draft = (BUNDLE.parent / "M-2025-014/spa_draft_v2.txt").read_text(encoding="utf-8")
     if withdrawn:
         app.revoke("M-2025-014"); app = restart(app); load_core(app, small)
-    same = app.compare("amy.wong", code, draft)
+    same = app.compare("partner.ma", code, draft)
     assert same["match"] and same["same_reader"] and same["documents"][0]["document"] == 2 and "clause 9.2" in same["documents"][0]["same"] and not same["documents"][0]["different"]
-    assert app.compare("amy.wong", code, draft.replace(" ", "  ").replace("\n", "\r\n"))["match"]         # other line ends are the same text
+    assert app.compare("partner.ma", code, draft.replace(" ", "  ").replace("\n", "\r\n"))["match"]         # other line ends are the same text
     assert "ten per cent (10%)" in draft
-    changed = app.compare("amy.wong", code, draft.replace("ten per cent (10%)", "ten per cent (11%)"))
+    changed = app.compare("partner.ma", code, draft.replace("ten per cent (10%)", "ten per cent (11%)"))
     assert not changed["match"] and "clause 9.2" in changed["documents"][0]["different"]
-    assert app.compare("amy.wong", code, "A letter about something else.") == {"match": False, "same_reader": True, "documents": []}
+    assert app.compare("partner.ma", code, "A letter about something else.") == {"match": False, "same_reader": True, "documents": []}
     log = app.audit.records()[-4:]
-    assert [(r["outcome"], r["match"], r["user"]) for r in log] == [("compared", m, "amy.wong") for m in (True, True, False, False)] and app.audit.verify()
-    with pytest.raises(PermissionError):
-        app.compare("carol.cheng" if not withdrawn else "nobody", code, draft)
+    assert [(r["outcome"], r["match"], r["user"]) for r in log] == [("compared", m, "partner.ma") for m in (True, True, False, False)] and app.audit.verify()
+    for user in ("carol.cheng", "amy.wong", "partner.dr", "nobody"):
+        with pytest.raises(PermissionError):
+            app.compare(user, code, draft)
 
 
 def test_a_paper_keeps_its_number(world):
@@ -1011,7 +1183,7 @@ def test_cut_or_rewritten_log_is_noticed_after_a_restart(firm, how, missing, cha
     for _ in range(3):                                                      # it stays, after new records and more restarts
         assert not app.audit.verify() and (app.audit.damage["missing"], app.audit.damage["changed"]) == (missing, changed)
         code = app.ask("alice", "m_acme", Q)["audit_hash"]
-        assert not app.reconstruct(code)["chain_valid"] and not app.audit.verify()
+        assert not app.reconstruct(code, "risk.partner")["chain_valid"] and not app.audit.verify()
         app = restart(app)
     assert [(r["missing"], r["changed"]) for r in app.audit.records() if r["outcome"] == "log_damaged"] == [(missing, changed)]     # once
     if how == "cut":

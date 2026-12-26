@@ -228,6 +228,8 @@ class Demo:
             print(f"  {args[0]} has no access")
             self.sign_out(args[0])
         elif cmd == "/revoke":
+            if app.forget_model:
+                print("  The running answers finish first, then the model server empties its memory. This can take a moment ...")
             app.revoke(args[0])
             print("  " + app.certificate(args[0]).replace("\n", "\n  "))
             print(f"  new backup: {app.last_backup}. Older ones do not open any more" if app.last_backup else

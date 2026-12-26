@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -556,15 +556,133 @@ def test_the_search_after_a_withdrawal_finds_a_leftover(cached, tmp_path, place,
     assert "Nothing of this matter was found" not in cached.certificate("m_acme")
 
 
-def test_the_model_server_is_told_to_clear_its_memory(world, ollama):
-    ollama.reply = 200, {"done": True, "done_reason": "unload"}
-    app = restart(world, forget_model=lambda: forget("some:model", ollama.url))
+@pytest.fixture
+def server():
+    """A stand-in for Ollama that keeps prompts in its memory. After an unload request the model stays on the list for three more looks."""
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, body):
+            self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self):
+            srv = self.server
+            if srv.leaving:
+                srv.leaving -= not srv.stuck
+                if not srv.leaving:
+                    srv.loaded, srv.memory = False, []
+            srv.did.append(self.path + (" listed" if srv.loaded else " empty"))
+            self.reply({"models": [{"name": "some:model", "model": "some:model"}] if srv.loaded else []})
+
+        def do_POST(self):
+            srv, body = self.server, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path != "/api/chat" or body["model"] != "some:model":
+                return self.reply({"error": "wrong request"})
+            if not body["messages"]:
+                srv.did.append("unload" if body.get("keep_alive") == 0 else "load")
+                if body.get("keep_alive") == 0:
+                    srv.leaving = 3
+                    return self.reply({"message": {"content": ""}, "done": True, "done_reason": "unload"})
+                srv.loaded, srv.options = True, body["options"]
+                return self.reply({"message": {"content": ""}, "done": True, "done_reason": "load"})
+            question = body["messages"][-1]["content"].rpartition("Question: ")[2]
+            srv.loaded = True; srv.memory.append(body["messages"][-1]["content"]); srv.asked_with = body["options"]; srv.did.append(f"start {question}")
+            assert srv.go.wait(20)
+            srv.did.append(f"end {question}")
+            self.reply({"message": {"content": '{"claims": []}'}, "done": True, "done_reason": "stop", "eval_count": 5})
+
+        def log_message(self, *a): pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.url, srv.did, srv.memory, srv.loaded, srv.leaving, srv.stuck, srv.go = f"http://127.0.0.1:{srv.server_port}", [], [], False, 0, False, threading.Event()
+    srv.go.set()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.go.set(); srv.shutdown(); srv.server_close()
+
+
+def with_server(app, server, **limits):
+    app = restart(app, forget_model=lambda: forget("some:model", server.url, **limits))
+    app.generate = lambda q, s, style="": ollama_generate(q, s, style, "some:model", server.url)
+    return app
+
+
+def until(true, seconds=20):
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end
+        time.sleep(.01)
+
+
+def test_the_model_server_is_unloaded_and_loaded_again_after_a_withdrawal(firm, server):
+    app = with_server(firm, server)
+    app.ask("alice", "m_acme", Q)
+    assert "Acme" in "".join(server.memory)
     app.revoke("m_acme")
-    assert ollama.got == {"model": "some:model", "keep_alive": 0, "stream": False}
-    assert "model server cleared its memory" in app.certificate("m_acme")
+    assert server.memory == [] and server.loaded and server.options == server.asked_with
+    assert server.did[2:] == ["unload", "/api/ps listed", "/api/ps listed", "/api/ps empty", "load"]
+    text, rec = app.certificate("m_acme"), app.audit.records()[-1]
+    assert "model server cleared its memory" in text and "loaded again" in text and rec["model_memory_cleared"] is True
     app.forget_model = lambda: forget("some:model", "http://127.0.0.1:1")    # nobody answers
     app.revoke("m_beta")
-    assert "did not answer" in app.certificate("m_beta")
+    assert "did not answer" in app.certificate("m_beta") and "RESTART" in app.certificate("m_beta")
+
+
+def test_a_model_that_stays_on_the_list_is_reported_within_the_time_limit(firm, server):
+    server.stuck, start = True, time.monotonic()
+    app = with_server(firm, server, unload_within=.5)
+    app.ask("alice", "m_acme", Q); app.revoke("m_acme")
+    assert time.monotonic() - start < 15 and "load" not in server.did
+    assert "RESTART" in app.certificate("m_acme") and app.audit.records()[-1]["model_memory_cleared"] is False
+
+
+def test_running_answers_finish_and_new_questions_wait_while_the_model_is_unloaded(firm, server):
+    app = with_server(firm, server)
+    server.go.clear()
+    with ThreadPoolExecutor(4) as ex:
+        acme = ex.submit(app.ask, "alice", "m_acme", "acme question"); running = ex.submit(app.ask, "bob", "m_beta", "first")
+        until(lambda: {"start acme question", "start first"} <= set(server.did))
+        gone = ex.submit(app.revoke, "m_acme")
+        until(lambda: "m_acme" in app.gate.withdrawn and app._held)
+        late = ex.submit(app.ask, "bob", "m_beta", "second")
+        assert ex._max_workers == 4 and app.papers("bob", "m_beta")          # the lock is free while it waits
+        time.sleep(.3)
+        assert "unload" not in server.did and "start second" not in server.did and not gone.done()
+        server.go.set()
+        assert running.result(20)["message"] and late.result(20)["message"] and gone.result(20) > .3
+        with pytest.raises(PermissionError):
+            acme.result(20)
+    order = [server.did.index(x) for x in ("end first", "unload", "/api/ps empty", "load", "start second")]
+    assert order == sorted(order) and server.did.index("end acme question") < order[1]
+    assert "Acme" not in "".join(server.memory)
+
+
+def test_a_waiting_question_on_the_withdrawn_matter_never_reaches_the_model(firm, server):
+    app, searched, go = with_server(firm, server), threading.Event(), threading.Event()
+    search = app.retrieve
+
+    def slow(*a, **k):
+        hits = search(*a, **k)
+        searched.set(); assert go.wait(20)
+        return hits
+    app.retrieve = slow
+    with ThreadPoolExecutor(1) as ex:
+        late = ex.submit(app.ask, "alice", "m_acme", "too late")
+        assert searched.wait(20)
+        app.revoke("m_acme"); go.set()
+        with pytest.raises(PermissionError):
+            late.result(20)
+    assert not [x for x in server.did if "too late" in x] and server.memory == [] and app.audit.records()[-1]["outcome"] == "withheld"
+
+
+def test_an_answer_that_never_ends_does_not_stop_the_withdrawal(firm, server):
+    app = with_server(firm, server)
+    app.model_wait = .3
+    server.go.clear()
+    with ThreadPoolExecutor(1) as ex:
+        running = ex.submit(app.ask, "bob", "m_beta", "first")
+        until(lambda: "start first" in server.did)
+        app.revoke("m_acme")
+        assert "RESTART" in app.certificate("m_acme") and "still writing" in app.certificate("m_acme") and not app._held
+        server.go.set(); running.result(20)
+    assert app.ask("bob", "m_beta", "second")
 
 
 def test_two_programs_cannot_use_one_key_folder(world, tmp_path):

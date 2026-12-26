@@ -120,7 +120,7 @@ class Server:
 class PretendServer:
     """For --dry-run: the first model is right and slow, the second is right and fast but does not fit on the graphics card,
     the third gives no JSON. So the first one must win. The third is on the disk already. The first download fails twice."""
-    disk, drops = {MODELS[2]}, ["error", "cut"]
+    disk, drops, loaded = {MODELS[2]}, ["error", "cut"], set()
 
     def __init__(self, *_):
         pass
@@ -133,7 +133,8 @@ class PretendServer:
                 self.wfile.write(json.dumps(body).encode() + b"\n")
 
             def do_GET(self):
-                self.reply({"version": "pretended", "models": [{"name": m, "size": 1000, "size_vram": 999 if m == MODELS[1] else 1000} for m in MODELS if m in PretendServer.disk]})
+                self.reply({"version": "pretended", "models": [{"name": m, "size": 1000, "size_vram": 999 if m == MODELS[1] else 1000} for m in MODELS
+                                                                     if m in (PretendServer.loaded if self.path == "/api/ps" else PretendServer.disk)]})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -147,6 +148,11 @@ class PretendServer:
                     return
                 if body["model"] not in PretendServer.disk:
                     return self.reply({"error": "model not found"}, 404)
+                if not body["messages"]:            # after a withdrawal: unload, then load again
+                    unload = body.get("keep_alive") == 0
+                    (PretendServer.loaded.discard if unload else PretendServer.loaded.add)(body["model"])
+                    return self.reply({"message": {"content": ""}, "done": True, "done_reason": "unload" if unload else "load"})
+                PretendServer.loaded.add(body["model"])
                 text = body["messages"][-1]["content"]
                 if len(text) > 4 * NUM_CTX:
                     return self.reply({"error": "the request exceeds the available context size"}, 400)

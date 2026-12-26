@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -39,7 +40,7 @@ class App:
     def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None):
         """`root` is the run folder: encrypted matters and the log. `keys` is the key folder, with the saved access.
         generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}
-        forget_model() tells the model server to clear its memory and returns True if it did.
+        forget_model() empties the memory of the model server, see llm.forget.
         `backups` is a folder that gets a new backup after each withdrawal, because the older ones do not open any more."""
         self.root, self.keys = safe_folders(root, keys)
         self.backups = self._safe_backup(backups, among=True) if backups else None
@@ -47,6 +48,8 @@ class App:
         self.gate, self._backup_due, self.last_backup = Gate(), False, None
         self.embedder, self.generate, self.model, self.reranker = embedder, generate, model_name, reranker
         self._lock = threading.RLock()  # every change of access or data, and every release of an answer, holds it
+        self._one_withdrawal = threading.Lock()         # taken before the other lock, never after it
+        self._model, self._writing, self._held, self.model_wait = threading.Condition(), 0, 0, 300      # answers now at the model; withdrawals that hold new ones; seconds
         self._index = {}                # (matter, include_superseded) -> CachedIndex, dropped on erasure
         self.authority = {"chunks": [], "vecs": []}     # vecs: one array per added file
         self._law, self._law_sha = None, sha("")
@@ -253,6 +256,19 @@ class App:
             why = dropped[0]["why"]
         return why
 
+    @contextmanager
+    def _at_the_model(self):
+        """A withdrawal lets the answers in here finish and keeps new ones out until the model server is empty."""
+        with self._model:
+            self._model.wait_for(lambda: not self._held)
+            self._writing += 1
+        try:
+            yield
+        finally:
+            with self._model:
+                self._writing -= 1
+                self._model.notify_all()
+
     # ---- the request --------------------------------------------------------------------------------------------
     def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3):
         fingerprint = self.key_folder.fingerprint
@@ -267,20 +283,23 @@ class App:
         except PermissionError:
             self.audit.append(**who, outcome="denied")
             raise
+
+        def allowed():                          # hold the lock. Access may have changed since the question was asked
+            return self._may_open(user, matter) and self.store.blob_sha256(matter) == version and session == self._ended[user] \
+                and all(m in self._styles and self._style_fits(m, matter, user) for m in styles_used)
         try:
-            hits = self.retrieve(matter, question, top_matter, top_authority, include_superseded)
-            kept, dropped = verify(self.generate(question, hits, style), hits, self._laws_held())
+            hits, kept, dropped = self.retrieve(matter, question, top_matter, top_authority, include_superseded), [], []
+            with self._at_the_model():
+                with self._lock:
+                    go_on = allowed()           # after the wait, so that no prompt of a withdrawn matter follows the clearing
+                if go_on:
+                    kept, dropped = verify(self.generate(question, hits, style), hits, self._laws_held())
         except Exception as e:                  # the model is down, or the matter was erased a moment ago
             self.audit.append(**who, outcome="error", error=type(e).__name__)
             raise
 
-        with self._lock:                        # access may have changed while the model was writing
-            still_ok = self.store.blob_sha256(matter) == version and session == self._ended[user] \
-                and all(m in self._styles and self._style_fits(m, matter, user) for m in styles_used)
-            try:
-                self.gate.check(user, matter)
-            except PermissionError:
-                still_ok = False
+        with self._lock:
+            still_ok = go_on and allowed()
             cited = {k["chunk"] for k in kept} if still_ok else set()
             sealed = self.store.seal(matter, {"question": question, "answer": [{x: k[x] for x in ("text", "where", "quote")} for k in kept]}) if still_ok else None
             rec = self.audit.append(
@@ -340,20 +359,45 @@ class App:
 
     def revoke(self, matter):
         """Client withdraws a matter: access, key, encrypted data, memory and learned style go together. Returns the seconds."""
-        with self._lock:
-            line = next((m for m in self.gate.withdrawn if number(m) == number(matter)), None)
-            if line and self.gate.withdrawn[line]["finished"]:
-                raise ValueError(f"{line} was already withdrawn")
-            name = line or next((m for m in self._matters() if number(m) == number(matter)), None)
-            if not name:
-                raise ValueError("there is no matter with this number")
+        with self._one_withdrawal:
+            with self._lock:
+                line = next((m for m in self.gate.withdrawn if number(m) == number(matter)), None)
+                if line and self.gate.withdrawn[line]["finished"]:
+                    raise ValueError(f"{line} was already withdrawn")
+                name = line or next((m for m in self._matters() if number(m) == number(matter)), None)
+                if not name:
+                    raise ValueError("there is no matter with this number")
             secs = self._finish(name)
-            self._backup_after_withdrawal()
+            with self._lock:
+                self._backup_after_withdrawal()
             return secs
 
     def _finish(self, matter, stopped=False):
-        """The whole withdrawal. Each step may run twice: after a stop, the next start runs it again from the top."""
+        """The whole withdrawal. Each step may run twice: after a stop, the next start runs it again from the top.
+        The waiting for the model server is done without the lock: the running answers need it to finish."""
         start = time.perf_counter()
+        with self._lock:
+            result = self._close_and_erase(matter)
+        server = self._empty_the_model_server()
+        with self._lock:
+            return self._certify(matter, start, stopped, server, **result)
+
+    def _empty_the_model_server(self):
+        """None without a model server, or what llm.forget says. Never longer than the time limits."""
+        if not self.forget_model:
+            return None
+        with self._model:
+            self._held += 1
+        try:
+            with self._model:
+                quiet = self._model.wait_for(lambda: not self._writing, self.model_wait)
+            return self.forget_model() if quiet else {"cleared": False, "loaded": False, "why": f"was still writing an answer after {self.model_wait} seconds"}
+        finally:
+            with self._model:
+                self._held -= 1
+                self._model.notify_all()
+
+    def _close_and_erase(self, matter):
         papers, style = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style"))
         chunks = papers["chunks"] + style["chunks"]
         sealed = self.store.sealed(matter) if matter in self.store.matters() else []
@@ -368,18 +412,20 @@ class App:
         self.store.erase(matter)
         for p in (self.root / "certificates").glob(f"{matter}.*"):     # of a try that was stopped
             p.unlink()
-        cleared = self.forget_model() if self.forget_model else None
         folders = [self.root, self.keys] + ([self.embedder.folder] if hasattr(self.embedder, "folder") else [])
         looked, found = erase.search(folders, matter, needles, {"audit.jsonl": self._other_records(matter), "access.json": self._other_lines(matter)})
         others = self.store.matters()
         found += [f"in the files of {m}" for m in sorted(others) if any(
             c.get("matter") == matter for part in ("", "style") for c in (self.store.try_load(m, part) or {"chunks": []})["chunks"])]
+        return {"looked": looked, "found": found, "others": len(others), "traces": bool(chunks)}
+
+    def _certify(self, matter, start, stopped, server, looked, found, others, traces):
         secs = time.perf_counter() - start
         rec = self.audit.append(user="system", matter=matter, outcome="revoked", seconds=round(secs, 4),
-                                search={"files": looked, "found": len(found)}, model_memory_cleared=cleared)
+                                search={"files": looked, "found": len(found)}, model_memory_cleared=server and server["cleared"])
         text = erase.certificate(matter, self.gate.withdrawn[matter], {
-            "finished": rec["ts"], "seconds": secs, "stopped": stopped, "model_memory_cleared": cleared, "looked": looked, "found": found,
-            "traces": bool(chunks), "others": len(others), "hash": rec["hash"]})
+            "finished": rec["ts"], "seconds": secs, "stopped": stopped, "model_server": server, "looked": looked, "found": found,
+            "traces": traces, "others": others, "hash": rec["hash"]})
         (self.root / "certificates").mkdir(exist_ok=True)
         write_whole(self.root / "certificates" / f"{matter}.txt", text.encode())
         self.gate.withdrawn[matter]["finished"] = self._backup_due = True

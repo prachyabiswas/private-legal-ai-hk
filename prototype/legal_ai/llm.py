@@ -1,14 +1,17 @@
 """Local LLM through Ollama on 127.0.0.1. The model gets NO tools; sources are untrusted DATA inside tags."""
 import json
 import re
+import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 
 MODEL, HOST = "qwen2.5:7b-instruct", "http://127.0.0.1:11434"
 # Six requests with this context fit on a 6 GB graphics card (PRD section 7). Ollama's own default is smaller, and it cuts
 # longer prompts without an error, so the size is always set here and cutting is switched off in `post`.
 NUM_CTX = 8192
 MAX_ANSWER = 1024       # tokens. A small model can repeat itself without end
+OPTIONS = {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_ANSWER}
 
 SYSTEM = (
     "You are a private legal research assistant for a Hong Kong law firm. "
@@ -60,7 +63,7 @@ def post(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
     body = {"model": model, "stream": False, "messages": messages,
             "think": False,                         # Qwen3.5 thinks by default: slow, and it fills the context
             "truncate": False, "shift": False,      # a prompt that does not fit is an error, never cut
-            "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_ANSWER}}
+            "options": OPTIONS}
     if fmt:
         body["format"] = fmt
     req = urllib.request.Request(f"{host}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -76,14 +79,31 @@ def post(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
     return reply
 
 
-def forget(model=MODEL, host=HOST, timeout=30):
-    """Ollama keeps the last prompts in memory to answer faster. Unloading the model drops them. True if it says that it did."""
-    req = urllib.request.Request(f"{host}/api/generate", json.dumps({"model": model, "keep_alive": 0, "stream": False}).encode(), {"Content-Type": "application/json"})
-    try:
+def forget(model=MODEL, host=HOST, unload_within=60, load_within=180):
+    """Ollama keeps the last prompts in memory to answer faster. Unloading the model drops them. It counts as done only when the
+    server does not list the model any more. Then the model is loaded again as a question loads it, so that the next one is fast.
+    Returns {"cleared", "loaded", "why"}. Nothing here may stop a withdrawal, so no error leaves this function."""
+    def send(path, body=None, timeout=30):
+        req = urllib.request.Request(host + path, json.dumps(body).encode() if body else None, {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read()).get("done_reason") == "unload"
-    except (OSError, ValueError):
-        return False
+            return json.loads(r.read())
+
+    def listed():
+        return any({m.get("name"), m.get("model")} & {model, f"{model}:latest"} for m in send("/api/ps")["models"])
+    empty, end = {"model": model, "messages": [], "stream": False}, time.monotonic() + unload_within
+    try:
+        send("/api/chat", {**empty, "keep_alive": 0}, unload_within)
+        while listed():
+            if time.monotonic() > end:
+                return {"cleared": False, "loaded": False, "why": f"still listed the model after {unload_within} seconds"}
+            time.sleep(.1)
+    except (OSError, HTTPException, ValueError, KeyError):
+        return {"cleared": False, "loaded": False, "why": "did not answer"}
+    try:
+        loaded = send("/api/chat", {**empty, "options": OPTIONS}, load_within).get("done_reason") == "load"
+    except (OSError, HTTPException, ValueError):
+        loaded = False
+    return {"cleared": True, "loaded": loaded, "why": None}
 
 
 def chat(messages, model=MODEL, host=HOST, fmt=None, timeout=600):

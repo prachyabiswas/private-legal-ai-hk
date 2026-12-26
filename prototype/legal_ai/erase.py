@@ -57,8 +57,9 @@ def certificate(matter, line, r):
     """Short, for the client. It holds no client text, no client name and no name of a paper."""
     day = lambda t: time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(t))
     many = lambda n, what: f"{n} {what}{'' if n == 1 else 's'}"
-    server = {None: "no model server was in use", True: "the model server cleared its memory",
-              False: "the model server did not answer: RESTART IT, so that its memory is empty"}[r["model_memory_cleared"]]
+    m = r["model_server"]
+    server = "no model server was in use" if not m else f"the model server {m['why']}: RESTART IT, so that its memory is empty" if not m["cleared"] else \
+        f"the model server cleared its memory: the model was unloaded and {'loaded again' if m['loaded'] else 'could not be loaded again. The next question tries it'}"
     lines = ["DELETION CERTIFICATE", "",
              f"Matter:      {matter}",
              f"Withdrawn:   {day(line['time'])}",

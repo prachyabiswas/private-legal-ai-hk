@@ -8,9 +8,9 @@ from .audit import Audit, sha
 from .crypto_store import MatterStore
 from .gate import Gate
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
-from .verify import verify
+from .verify import binding, standing, verify
 
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 NO_ANSWER = "No verifiable source found. I cannot answer this."
 
 TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter never touches them
@@ -94,6 +94,21 @@ class App:
                     if t == team and frozenset((m, matter)) not in self.gate.conflicts][-2:]
             notes = [self.store.load(m)["chunks"][0]["note"] for m in used]
         return "\n".join([TEAM_STYLES.get(team, "")] + notes).strip(), used
+
+    def papers(self, user, matter):
+        """The version list of one matter: what each paper is, who wrote it and whether it binds."""
+        with self._lock:
+            try:
+                self.gate.check(user, matter)
+            except PermissionError:
+                self.audit.append(user=user, matter=matter, outcome="denied")
+                raise
+            first = {}
+            for c in self.store.load(matter)["chunks"]:
+                first.setdefault(c["doc"], c)
+            self.audit.append(user=user, matter=matter, outcome="listed")
+        return [{"doc": d, "version": c.get("paper_version"), "date": c["eff_from"], "author": c.get("author"),
+                 "standing": standing(c), "binding": binding(c)} for d, c in first.items()]
 
     def retrieve(self, matter, question, top_matter=5, top_authority=3, include_superseded=False):
         def best(index, top, fetch):

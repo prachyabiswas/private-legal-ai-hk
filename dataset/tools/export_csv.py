@@ -82,7 +82,7 @@ def matter_documents():
     for r in rows_of(SYN / "manifest.csv"):
         p = SYN / "matters" / r["matter"] / r["file"]
         yield {"matter": r["matter"], "team": r["team"], "file": r["file"], "language": r["lang"], "kind": r["kind"],
-               "superseded": r["superseded"], "file_metadata_date": r["file_metadata_date"], "note": r["note"], "text": read_text(p)}
+               "superseded": r["superseded"], **{k: r[k] for k in ("version", "author", "status", "confirmed")}, "file_metadata_date": r["file_metadata_date"], "note": r["note"], "text": read_text(p)}
 
 
 def questions():

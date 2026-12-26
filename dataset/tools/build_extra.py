@@ -538,6 +538,8 @@ def extra_main():
         from build_pdfs import build
         for d in build(OUT):
             w.writerow([M22, "dr", d.filename, "en+zh", d.kind, str(d.superseded).lower(), d.mtime.date().isoformat() if d.mtime else "", d.note])
+    from version_list import write
+    write(SYN / "manifest.csv")
 
     # tests next to users.json
     (SYN / "grant_tests.json").write_text(json.dumps(GRANT_TESTS, indent=2), encoding="utf-8")

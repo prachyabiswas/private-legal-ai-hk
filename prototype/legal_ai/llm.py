@@ -18,6 +18,7 @@ SYSTEM = (
     'If the sources do not answer the question, reply {"claims":[]}. '
     "Never name a statute, case or clause that is not in a given source. "
     "A source marked status=\"superseded\" is an old draft: say so, and never present it as the current term. "
+    "Only a source marked \"signed\" or \"in force\" is binding. A source from the \"other side\" only shows what they say. "
     "Write the text in the language of the question; copy the quote in the language of the source."
 )
 SCHEMA = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array", "items": {
@@ -30,9 +31,18 @@ def _safe(text):
     return re.sub(r"<(\s*/?\s*source)", r"&lt;\1", text, flags=re.I)
 
 
+def _tag(s):
+    """What the version list says about a paper. Only fixed words, so that no document can write into its own tag."""
+    old = "superseded" if s.get("superseded") else None
+    if s.get("kind") != "matter":
+        return f'status="{old or "current"}"'
+    status = old or ("in force" if s.get("confirmed") else {"signed": "signed", "current draft": "not signed"}.get(s.get("status"), "not known"))
+    return f'status="{status}" from="{ {"ours": "our side", "neither": "both sides or a third party"}.get(s.get("author"), "other side") }"'
+
+
 def build_messages(question, sources, style=""):
     blocks = "\n".join(
-        f'<source id="S{i}" status="{"superseded" if s.get("superseded") else "current"}">{_safe(s["parent"])}</source>'
+        f'<source id="S{i}" {_tag(s)}>{_safe(s["parent"])}</source>'
         for i, s in enumerate(sources, 1))
     return [{"role": "system", "content": SYSTEM + (f"\nHouse style:\n{style}" if style else "")},
             {"role": "user", "content": f"{blocks}\n\nQuestion: {question}"}]

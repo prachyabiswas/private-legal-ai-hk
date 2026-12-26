@@ -2,8 +2,10 @@
 
 A claim survives only if
   1. its quote is word for word in the text of the source it names (our own label does not count), and
-  2. every case, chapter, section, clause, amount and percentage written in the claim is in the retrieved sources.
-Rule 2 stops "In Re Ghost [2019] HKCFA 999 the court held ..." from riding on a real but unrelated quote.
+  2. it does not call a paper binding that is neither signed nor confirmed by a lawyer, and
+  3. every case, chapter, section, clause, amount and percentage written in the claim is in the retrieved sources.
+Rule 3 stops "In Re Ghost [2019] HKCFA 999 the court held ..." from riding on a real but unrelated quote.
+A claim from the other side's paper gets "The other side says:" in front.
 """
 import re
 
@@ -47,6 +49,37 @@ def unsupported(claim_text, sources):
     return bad
 
 
+# ---- who wrote the paper, and does it bind? Code decides this from the version list, never the model --------------------
+THEY_SAY_RE = re.compile(r"^(?:the other side says?(?: that)?|對方(?:稱|說|聲稱))\s*[:,]?\s*", re.I)
+BINDING_RE = re.compile(r"(?<!not )(?<!not legally )(?<!non-)(?<!never )(?<!no longer )(?<!n't )\bbinding\b|(?<![不沒無具])(?:具有|具|有)(?:法律)?約束力", re.I)
+STANDING = {"signed": "signed", "current draft": "latest draft, not signed", "old draft": "old draft, not current"}
+
+
+def from_other_side(src):
+    """An author that is not known counts as the other side."""
+    return src["kind"] != "authority" and src.get("author") not in ("ours", "neither")
+
+
+def binding(src):
+    return src["kind"] != "authority" and not src.get("superseded") and not from_other_side(src) \
+        and bool(src.get("status") == "signed" or src.get("confirmed"))
+
+
+def standing(src):
+    if src["kind"] == "authority":
+        return ""
+    if src.get("superseded"):
+        return STANDING["old draft"]
+    return "confirmed by a lawyer as in force" if src.get("confirmed") else STANDING.get(src.get("status"), "not known whether it is signed")
+
+
+def they_say(text):
+    """The mark in front of what the other side writes, in the language of the answer."""
+    text = THEY_SAY_RE.sub("", text)
+    chinese = len(CJK_RE.findall(text)) > len(re.findall(r"[A-Za-z]{2,}", text))
+    return f"對方稱：{text}" if chinese else f"The other side says: {text}"
+
+
 def verify(output, sources):
     by_id = {f"S{i}": s for i, s in enumerate(sources, 1)}
     kept, dropped = [], []
@@ -63,10 +96,13 @@ def verify(output, sources):
         else:
             bad = unsupported(text, sources)
             why = f"not in any source: {', '.join(bad)}" if bad else None
+            if src["kind"] != "authority" and not binding(src) and BINDING_RE.search(norm(text)) and not BINDING_RE.search(q):
+                why = "calls a paper binding that is neither signed nor confirmed"
         if why:
             dropped.append({"claim": c, "why": why})
         else:
-            kept.append({"text": text, "source": c["source"], "chunk": src["id"], "doc": src["doc"], "quote": q,
+            kept.append({"text": they_say(text) if from_other_side(src) else text, "source": c["source"], "chunk": src["id"], "doc": src["doc"], "quote": q,
                          "where": src.get("label", "").strip(" []"), "version": src.get("eff_from"),
-                         "superseded": src.get("superseded", False)})
+                         "superseded": src.get("superseded", False), "standing": standing(src), "binding": binding(src),
+                         "author": src.get("author"), "paper_version": src.get("paper_version")})
     return kept, dropped

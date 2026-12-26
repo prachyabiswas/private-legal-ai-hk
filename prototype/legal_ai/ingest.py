@@ -215,10 +215,13 @@ def split_words(text, size, overlap):
     return out + [text[i:].strip()]
 
 
-def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None, flagged=False):
+def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None, flagged=False, paper=None):
     """One passage for each clause, or for each 1,500 characters of a paper without clause numbers.
-    `flagged` marks every passage of a file that needs a warning, for example because it held invisible text."""
-    whole = norm(text)
+    `flagged` marks every passage of a file that needs a warning, for example because it held invisible text.
+    `paper` is its row in the version list. Without one the author is not known, and that counts as the other side."""
+    whole, paper = norm(text), paper or {}
+    listed = {"author": paper.get("author", "other side"), "status": paper.get("status", "not known"),
+              "confirmed": str(paper.get("confirmed", "")).lower() == "true", "paper_version": int(paper.get("version", 1))}
     if not whole:
         return []
     eff, flagged, chunks, pi = body_date(whole), flagged or injection_flag(whole), [], 0
@@ -230,7 +233,7 @@ def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title
             pid = f"{matter}-{doc_id}-p{pi}"
             pi += 1
             for ci, child in enumerate(split_words(parent, 400, 80)):
-                chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged, clause=clause))
+                chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged, clause=clause, **listed))
     return chunks
 
 

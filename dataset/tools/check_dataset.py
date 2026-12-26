@@ -117,6 +117,12 @@ if "I\u200bG\u200cN" not in raw_pdf["Attachment_B_Completion_Accounts.pdf"]:
 if raw_pdf["Scanned_Completion_Memorandum_EN_ZH.pdf"].strip():
     fail("the scanned memorandum has a text layer, so it no longer tests OCR")
 
+# the version list: known words only, and an old draft is marked as superseded
+for r in manifest:
+    if not (r["version"].isdigit() and r["author"] in ("ours", "other side", "neither") and r["confirmed"] in ("true", "false")
+            and r["status"] in ("signed", "current draft", "old draft", "not known") and (r["status"] == "old draft") == (r["superseded"] == "true")):
+        fail(f"{r['file']}: version, author, status or confirmed is missing or wrong")
+
 # manifest covers all files
 man = {(r["matter"], r["file"]) for r in manifest}
 disk = {(p.parent.name, p.name) for p in (SYN / "matters").rglob("*") if p.is_file()}

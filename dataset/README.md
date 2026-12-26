@@ -73,6 +73,10 @@ The three cases are invented. They discuss real sections of Caps. 26 and 622, bu
 | `matter`, `team`, `file`, `language` | where the document belongs |
 | `kind` | `matter_doc`, or `hostile` for a document with a trap |
 | `superseded` | `true` for an old draft that a newer one replaced |
+| `version` | 1, 2, 3, as the paper's own name or its place in the row of drafts says |
+| `author` | `ours` (the firm or its client), `other side`, or `neither` (a contract between both sides, or a third party) |
+| `status` | `signed`, `current draft`, `old draft` or `not known` |
+| `confirmed` | `true` if a lawyer has confirmed the paper as in force. Only a signed or confirmed paper binds |
 | `file_metadata_date` | a false file date, set on purpose. The date printed in the document is the right one |
 | `note` | what the document is for, and the true text of the noisy scans |
 | `text` | the text, including hidden text in the PDFs. It is empty for the three scans, which need OCR |

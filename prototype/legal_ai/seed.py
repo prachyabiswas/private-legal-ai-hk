@@ -142,7 +142,7 @@ def load_core(app, dataset, say=lambda *_: None):
             doc = read_doc(p)
             if doc.how not in ("text", "pdf text") or doc.hidden:
                 scans.append({"file": p.name, "read_with": doc.how, "characters": len(doc.text.strip()), "invisible_characters_set_aside": len(doc.hidden)})
-            chunks += make_chunks(matter, p.name.replace(".", "_"), doc.text, superseded=r["superseded"] == "true", doc_title=p.stem, flagged=bool(doc.hidden))
+            chunks += make_chunks(matter, p.name.replace(".", "_"), doc.text, superseded=r["superseded"] == "true", doc_title=p.stem, flagged=bool(doc.hidden), paper=r)
         app.add_matter(matter, team, chunks)
         say(f"  matter: {matter}")
     for a, b in cfg["conflicts"]:
@@ -167,7 +167,7 @@ def load_scale(app, dataset, say=lambda *_: None):
         files.setdefault(r["matter"], []).append(r["cuad_file"])
     for matter, team in users["matters"].items():
         app.add_matter(matter, team, [c for f in files[matter] for c in make_chunks(
-            matter, Path(f).stem, read_doc(root / "real" / "cuad_contracts" / f).text, doc_title=Path(f).stem)])
+            matter, Path(f).stem, read_doc(root / "real" / "cuad_contracts" / f).text, doc_title=Path(f).stem, paper={"author": "neither"})])
         say(f"  scale matter: {matter}")
     for u in users["users"]:
         app.gate.add_user(u["user"], u["team"])

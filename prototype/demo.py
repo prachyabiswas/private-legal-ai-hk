@@ -6,6 +6,7 @@
 Then type a question, or a command:
   /as amy.wong M-2025-014     work as this lawyer on this matter
   /old <question>             the same, with superseded drafts included and marked
+  /papers                     the papers of this matter: version, date, author and status
   /move edward.tam dr         a lawyer changes team
   /grant edward.tam M-2025-022   open a matter to a lawyer (refused across a conflict)
   /leave edward.tam           a lawyer leaves the firm
@@ -57,12 +58,18 @@ def build(a):
     return app
 
 
+def describe(version, author, standing, binding):
+    who = {"ours": "our side", "neither": "both sides or a third party"}.get(author, "THE OTHER SIDE")
+    return f"version {version}, from {who}, {standing}: {'BINDING' if binding else 'not binding'}"
+
+
 def show(r):
     if not r["answer"]:
         print("  " + r["message"])
     for c in r["answer"] or []:
         old = "  [OLD DRAFT, NOT CURRENT]" if c["superseded"] else ""
-        print(f"  {c['text']}{old}\n    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'})\n    quote:  \"{c['quote'][:200]}\"")
+        paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'])}" if c["standing"] else ""
+        print(f"  {c['text']}{old}\n    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'}){paper}\n    quote:  \"{c['quote'][:200]}\"")
     for d in r["dropped"]:
         print(f"  removed by the citation check: {d['why']}")
     for w in r["warnings"]:
@@ -115,6 +122,9 @@ def main():
                 print(f"  {args[0]} erased in {app.revoke(args[0]):.4f} s")
             elif cmd == "/audit":
                 audit(app, args[0])
+            elif cmd == "/papers":
+                for d in app.papers(user, matter):
+                    print(f"  {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")
             elif cmd == "/who":
                 for u, d in app.gate.users.items():
                     print(f"  {u:14} {d['team']:4} {', '.join(sorted(d['matters'])) or '-'}")

@@ -1,0 +1,127 @@
+"""Finds the laws, cases, sections, clauses and drafts that a claim names, and checks that they belong to the source it quotes.
+
+A name belongs to a source if it is the source's own (clause 9.2 of the quoted paper, section 7 of the quoted law), or if the
+quote itself says it. A law or a case that only the quote names must also be one that we hold, so an invented Cap. 999 in a
+letter never comes through. The text of a real law may name another law that we do not hold.
+"""
+import re
+
+from .ingest import chinese_int, norm
+from .retrieve import ORDINANCE_NAME_TO_CAP
+
+REPORT_RE = re.compile(r"\[(?:19|20)\d\d\]\s*(?:\d+\s*)?[A-Z][A-Za-z]{1,8}\s*\d+|\((?:19|20)\d\d\)\s*\d+\s*[A-Z][A-Za-z]{2,8}\s*\d+")
+CAP_RE = re.compile(r"\b(?:Cap\.?|CAP\.?|cap\.|Chapter|Chap\.)\s*(\d+[A-Z]{0,2})\b(?!\s*(?:%|per\s?cent))|第\s*(\d+[A-Z]{0,2})\s*章")
+# A number after "clause" is not a part of the list if it is a value: "clause 9.2 and 10%"
+_AFTER = r"(?!\d|,\d{3}|\.\d|\s*(?:%|per\s?cent|percent|hundred|thousand|million|billion|(?:business|working|calendar|clear)?\s*(?:days?|weeks?|months?|years?|hours?)\b))"
+_N = rf"\d{{1,4}}(?:\.\d{{1,3}})*(?-i:[A-Z]{{0,3}})(?:\(\w{{1,5}}\))*{_AFTER}"
+_ZN = r"(?:\d{1,4}(?:\.\d{1,3})*[A-Z]{0,3}|[一二三四五六七八九十百]{1,5})(?:\(\w{1,5}\))*"
+PLACE_RE = re.compile(
+    rf"\b(?P<word>sections?|sects?\.|ss?\.|clauses?|cl\.|articles?|arts?\.|paragraphs?|paras?\.|schedules?|sch\.|parts?|pt\.)\s*(?P<list>{_N}(?:\s*(?:,|&|and|or|to|及|和|或|至|、)\s*{_N})*)"
+    rf"|第(?P<zh>{_ZN}(?:(?:、|及|和|或|至)第?{_ZN})*)(?P<unit>[條款段部])(?P<sub>(?:\(\w{{1,5}}\))*)|附表(?P<sch>{_ZN})", re.I)
+DRAFT_RE = re.compile(r"\b(?:draft\s+version|version|draft|v\.?)\s*(\d{1,2}(?:\.\d{1,2})?)\b(?!\s*(?:%|per|days?|months?))|第(\d{1,2}(?:\.\d{1,2})?)[版稿]", re.I)
+_CAPITAL = r"[A-Z][A-Za-z0-9'&.-]*"
+CASE_RE = re.compile(rf"(?P<a>(?:{_CAPITAL}\s+){{1,8}})v\.?\s+(?P<b>{_CAPITAL}(?:\s+{_CAPITAL}){{0,3}})|\b(?:Re|In re)\s+(?P<re>{_CAPITAL}(?:\s+{_CAPITAL}){{0,3}})")
+CASE_ZH_RE = re.compile(r"([\u4e00-\u9fff][\u4e00-\u9fff])(?<![起上投申控告勝敗])訴([\u4e00-\u9fff]{2})[\u4e00-\u9fff]{0,10}案")
+LAW_NAME_RE = re.compile(r"(?P<name>(?:(?:[A-Z][\w'-]*|\([^()]{1,60}\)|of|and|the|for|to)\s+){1,14})(?P<what>Ordinance|Act)\b")
+_PLAIN_WORDS = {"the", "this", "that", "an", "a", "under", "in", "by", "and", "of", "for", "to", "said", "see", "both", "hong", "kong", "re",
+                "ltd", "ltd.", "limited", "co", "co.", "company", "inc", "inc."}
+_KIND = {"se": "s", "s": "s", "ss": "s", "s.": "s", "cl": "clause", "ar": "art", "pa": "para", "sc": "Sch", "pt": "Pt"}
+
+
+def without_names(text):
+    """The text without the numbers that name a place or a paper: what is left is compared as values (values.py)."""
+    for rx in (REPORT_RE, CAP_RE, PLACE_RE, DRAFT_RE):
+        text = rx.sub(" | ", text)
+    return text
+
+
+def _places(text):
+    """(kind, number, sub-numbers, words) of every section, clause, article, paragraph, schedule and part."""
+    for m in PLACE_RE.finditer(text):
+        if m["word"]:
+            word = m["word"].lower()
+            kind, listed = "Pt" if word.startswith("part") else _KIND[word[:2]], m["list"]
+        else:
+            kind, listed = ("Sch", m["sch"]) if m["sch"] else ({"條": "條", "部": "Pt"}.get(m["unit"], "para"), m["zh"] + (m["sub"] or ""))
+        for n in re.finditer(r"(?<![\w(])(\d+(?:\.\d+)*[A-Za-z]{0,3}|[一二三四五六七八九十百]+)((?:\(\w+\))*)", re.sub(r"[及和或至、第]", " ", listed)):
+            number = n[1].upper() if n[1][0].isdigit() else str(chinese_int(n[1]))
+            yield kind, number, re.findall(r"\(\w+\)", n[2]), m.group(0)
+
+
+def _own_places(src):
+    if src["kind"] != "authority":
+        clause = src.get("clause") or ""
+        if "para." not in clause:
+            return {k: clause for k in ("clause", "s", "art", "para", "條")} if clause else {}
+        where = clause.replace("Schedule", "Sch.")
+    else:
+        where = src.get("section", "")
+    own = dict(re.findall(r"\b(s|art|para|Sch|Pt)\. ?([\w.]+)", where))
+    return own | ({"條": own.get("s") or own.get("art")} if own.get("s") or own.get("art") else {})
+
+
+def _laws(text):
+    """(chapters named by number or by name, names of laws that we do not know)"""
+    caps, unknown = {m[1] or m[2] for m in CAP_RE.finditer(text)}, []
+    for m in LAW_NAME_RE.finditer(text):
+        whole = m.group(0).lower()
+        known = {cap for name, cap in ORDINANCE_NAME_TO_CAP.items() if name in whole}
+        words = m["name"].split()
+        while words and words[0].lower() in _PLAIN_WORDS:
+            words.pop(0)
+        if known and m["what"] == "Ordinance":
+            caps |= known
+        elif words:
+            unknown.append(" ".join([*words, m["what"]]))
+    for m in re.finditer("條例", text):
+        before = text[:m.end()]
+        known = [cap for name, cap in ORDINANCE_NAME_TO_CAP.items() if before.endswith(name if name.endswith("條例") else name + ")條例")]
+        if known:
+            caps.add(known[0])
+        elif m.start() and re.match(r"[\u4e00-\u9fff)]", before[-3]) and before[-3] not in "本該此據關述的例何各及與和在章於由按依":
+            unknown.append(re.search(r"[\u4e00-\u9fff()]{1,16}$", before).group(0))
+    return caps, unknown
+
+
+def _case_words(text):
+    """The names in "Alpha Ltd v Omega Ltd" that must be there: every word before the v, and the first one after it."""
+    named = lambda s: [w.strip(".,'").removesuffix("'s") for w in s.split() if w.lower() not in _PLAIN_WORDS]
+    text = re.sub(r"(?<=[A-Za-z.])訴(?=[A-Z])", " v ", text)
+    for m in CASE_RE.finditer(text):
+        yield m.group(0).strip(), named(m["re"])[:1] if m["re"] else named(m["a"]) + named(m["b"])[:1]
+    for m in CASE_ZH_RE.finditer(text):
+        yield m.group(0), [m[1], m[2]]
+
+
+def foreign(claim, quote, src, laws=()):
+    """The names in the claim that do not belong to the quoted source. `laws` are the chapters and citations that we hold.
+    `claim` and `quote` went through `norm`."""
+    label = norm(src.get("label", ""))
+    text = norm(src["parent"][len(src.get("label", "")):])
+    law, bad = src["kind"] == "authority", []
+    tight = lambda s: re.sub(r"\s", "", s)
+
+    held = {tight(x) for x in laws}
+    own_law = tight(str(src.get("cap", ""))) if law else ""
+    quoted_caps, quoted_names = _laws(quote)
+    caps, unknown = _laws(claim)
+    bad += [f"Cap. {c}" for c in sorted(caps) if c != own_law and not (c in quoted_caps and (law or c in held))]
+    bad += [n for n in unknown if not (law and any(n in q for q in quoted_names))]
+
+    cites = {tight(m.group(0)) for m in REPORT_RE.finditer(quote)}
+    bad += [m.group(0) for m in REPORT_RE.finditer(claim) if tight(m.group(0)) != own_law and not (tight(m.group(0)) in cites and tight(m.group(0)) in held)]
+    # the parties of the matter's own dispute may be named, but never on the word of the other side
+    known = label + (" " + quote if law or cites & held else "") + (" " + text if not law and src.get("author") in ("ours", "neither") else "")
+    bad += [raw for raw, words in _case_words(claim) if not all(re.search(rf"(?<![A-Za-z]){re.escape(w)}(?![a-z])", known, re.I) for w in words)]
+
+    own, quoted = _own_places(src), list(_places(quote))
+    like = lambda a, b: a == b or "條" in (a, b) and {a, b} & {"s", "art", "clause"}
+    for kind, n, subs, raw in _places(claim):
+        mine = own.get(kind, "").upper()
+        if mine and (mine == n or mine.startswith(n + ".")) and all(x in text for x in subs):
+            continue
+        if not any(n == qn and like(kind, qk) and set(subs) <= set(qsubs) for qk, qn, qsubs, _ in quoted):
+            bad.append(raw)
+    drafts = {float(m[1] or m[2]) for m in DRAFT_RE.finditer(quote)} | ({float(src.get("paper_version") or 0)} if not law else set())
+    bad += [m.group(0) for m in DRAFT_RE.finditer(claim) if float(m[1] or m[2]) not in drafts]
+    return list(dict.fromkeys(bad))

@@ -89,6 +89,10 @@ class App:
                 self._law_sha = sha("".join(sha(c["id"] + c["text"]) for c in ch))
             return self._law
 
+    def _laws_held(self):
+        """Chapters and neutral citations in the library."""
+        return {k for k in self._law_index() if k}
+
     def _style_for(self, team, matter):
         with self._lock:
             used = [m for m, t in sorted(self._styles.items())
@@ -144,7 +148,7 @@ class App:
             self.audit.append(**who, outcome="checked")
         why = "quote is not in the source"
         for c in seen.values():
-            kept, dropped = verify({"claims": [{"text": text, "source": "S1", "quote": quote}]}, [c])
+            kept, dropped = verify({"claims": [{"text": text, "source": "S1", "quote": quote}]}, [c], self._laws_held())
             if kept:
                 return None
             why = dropped[0]["why"]
@@ -164,7 +168,7 @@ class App:
             raise
         try:
             hits = self.retrieve(matter, question, top_matter, top_authority, include_superseded)
-            kept, dropped = verify(self.generate(question, hits, style), hits)
+            kept, dropped = verify(self.generate(question, hits, style), hits, self._laws_held())
         except Exception as e:                  # the model is down, or the matter was erased a moment ago
             self.audit.append(**who, outcome="error", error=type(e).__name__)
             raise

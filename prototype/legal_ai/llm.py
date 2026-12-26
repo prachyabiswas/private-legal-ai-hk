@@ -17,7 +17,7 @@ SYSTEM = (
     'Reply as JSON: {"claims":[{"text":"...","source":"S1","quote":"exact words copied from that source"}]}. '
     'If the sources do not answer the question, reply {"claims":[]}. '
     "Every amount, date, time limit and other number in a text must also be in its quote. "
-    "Never name a statute, case or clause that is not in a given source. "
+    "Name a statute, case, section or clause only if it is the quoted source itself or is inside the quote. "
     "A source marked status=\"superseded\" is an old draft: say so, and never present it as the current term. "
     "Only a source marked \"signed\" or \"in force\" is binding. A source from the \"other side\" only shows what they say. "
     "Write the text in the language of the question; copy the quote in the language of the source."

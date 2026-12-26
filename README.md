@@ -24,7 +24,7 @@ These pull against each other. A model trained on past matters gives good style,
 
 - **One matter per request.** There is nothing to add up across clients.
 - **No training on client files.** Style is kept as short notes under the matter's own key. Deleting the key removes the files, the index and the style together.
-- **Code checks the citations, not another model.** The quote must be word for word in the source. Every case, section and amount in a claim must be there too.
+- **Code checks the citations, not another model.** The quote must be word for word in the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
 - **Invisible text is set aside.** White or tiny type in a PDF never reaches the model, and the lawyer gets a warning.
 - **A lawyer who changes sides stays out.** The gate remembers every matter that a lawyer has ever opened, so a move to another team does not open the opposing side's file.
 
@@ -78,7 +78,7 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 49 of 49 pass on Python 3.10 to 3.13 |
+| Automated tests | 175 of 175 pass on Python 3.14 |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
 | Withdrawal of a matter | key, data and memory gone in under 0.01 seconds in the prototype |
 | Answer quality, citation accuracy and speed with a real model | **not measured yet** |

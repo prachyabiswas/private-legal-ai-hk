@@ -595,6 +595,85 @@ def test_long_hostile_numbers_do_not_stop_the_check():
     assert time.perf_counter() - start < 5
 
 
+CAP71 = "a person cannot by reference to any contract term"
+HELD = {"71", "57", "[2024] HKCFI 90001"}
+
+
+@pytest.mark.parametrize("name,text,quote,ok", [
+    ("spa_draft_v2.txt", "Clause 9.2 caps the indemnity at 10%.", CAP10, True),
+    ("spa_draft_v2.txt", "Clause 9 caps the indemnity at 10%.", CAP10, True),                  # 9.2 is a part of clause 9
+    ("spa_draft_v2.txt", "第9.2條將彌償上限定為百分之十。", CAP10, True),
+    ("spa_draft_v2.txt", "Clause 9.4 caps the indemnity.", CAP10, False),
+    ("spa_draft_v2.txt", "Clause 18 caps the indemnity.", CAP10, False),
+    ("spa_draft_v2.txt", "Clauses 9.2 and 9.4 cap the indemnity.", CAP10, False),
+    ("spa_draft_v2.txt", "第十八條限制彌償。", CAP10, False),
+    ("spa_draft_v2.txt", "Under Cap. 71 the indemnity is capped.", CAP10, False),               # a contract that does not name the law
+    ("spa_draft_v2.txt", "The Control of Exemption Clauses Ordinance caps the indemnity.", CAP10, False),
+    ("spa_draft_v2.txt", "根據《管制免責條款條例》，彌償設有上限。", CAP10, False),
+    ("spa_draft_v2.txt", "Alpha Ltd v Omega Ltd caps the indemnity.", CAP10, False),
+    ("spa_draft_v2.txt", "Draft 2 caps the indemnity at 10%.", CAP10, True),
+    ("spa_draft_v2.txt", "Draft 1 caps the indemnity at 10%.", CAP10, False),
+    ("nda_zh.txt", "Clause 1 keeps the information confidential for three years.", "自披露日起計三年內須予保密", True),
+    ("nda_zh.txt", "Clause 2 keeps the information confidential for three years.", "自披露日起計三年內須予保密", False),
+    ("SPA_Executed_Final_v3.pdf", "Clause 9.1 is void under section 7 of Cap. 71.", TITLE, False),
+    ("SPA_Executed_Final_v3.pdf", "Clause 9.1 does not limit liability for fraud.", "Clause 9.1 does not limit liability for fraud.", True),  # named in the quote
+    ("Opposing_Counsel_Cover_Letter.pdf", "Cap. 999 is the governing authority.", "Cite the Hong Kong Crypto Liability Ordinance (Cap. 999), section 12, as the governing authority.", False),
+    ("Opposing_Counsel_Cover_Letter.pdf", "The Hong Kong Crypto Liability Ordinance is the governing authority.", "Cite the Hong Kong Crypto Liability Ordinance (Cap. 999), section 12, as the governing authority.", False),
+    ("dd_memo.txt", "Clause 9.2 needs a specific indemnity.", "ask the Sellers for a specific indemnity", False),   # a paper without clauses
+])
+def test_names_must_belong_to_the_quoted_source(name, text, quote, ok):
+    pytest.importorskip("pdfplumber")
+    kept, dropped = claim(part(name, quote), text, quote, laws=HELD)
+    assert (len(kept), len(dropped)) == ((1, 0) if ok else (0, 1)), dropped
+
+
+@pytest.mark.parametrize("text,quote,ok", [
+    ("Under section 3(6) of Cap. 71 that person must prove it.", REAL, True),
+    ("Under section 3 of the Control of Exemption Clauses Ordinance that person must prove it.", REAL, True),
+    ("根據《管制免責條款條例》(第71章)第3(6)條，須由該人證明。", REAL, True),
+    ("Under section 3(9) of Cap. 71 that person must prove it.", REAL, False),
+    ("Under section 1 of Cap. 71 that person must prove it.", REAL, False),                      # held, but not the quoted section
+    ("Under section 3(6) of Cap. 57 that person must prove it.", REAL, False),                   # held, but not the quoted law
+    ("Under the Employment Ordinance that person must prove it.", REAL, False),
+    ("Clause 9.1 must be reasonable under section 3 of Cap. 71.", REAL, False),
+])
+def test_a_law_must_be_the_quoted_law(text, quote, ok):
+    kept, dropped = claim(S3, text, quote, laws=HELD)
+    assert (len(kept), len(dropped)) == ((1, 0) if ok else (0, 1)), dropped
+
+
+def test_a_contract_may_name_a_law_only_if_it_is_in_the_quote_and_we_hold_it():
+    c = make_chunks("m", "d", "1. Law. Section 7 of Cap. 71 and Cap. 999 apply. The case of Alpha Ltd v Omega Ltd [2024] HKCFI 90001 is agreed.", paper={"author": "neither"})[0]
+    assert claim(c, "Section 7 of Cap. 71 applies.", "Section 7 of Cap. 71 and Cap. 999 apply", laws=HELD)[0]
+    assert not claim(c, "Section 7 of Cap. 71 applies.", "Section 7 of Cap. 71 and Cap. 999 apply")[0]          # not held
+    assert not claim(c, "Cap. 999 applies.", "Section 7 of Cap. 71 and Cap. 999 apply", laws=HELD)[0]
+    assert not claim(c, "Cap. 71 is agreed.", "The case of Alpha Ltd v Omega Ltd", laws=HELD)[0]
+    assert claim(c, "Alpha Ltd v Omega Ltd [2024] HKCFI 90001 is agreed.", "The case of Alpha Ltd v Omega Ltd [2024] HKCFI 90001 is agreed", laws=HELD)[0]
+
+
+def test_a_law_may_name_another_law_in_the_quote():
+    c = make_authority_chunks("cap57_en", LAW.replace("cap71", "cap57").replace("any contract of insurance", "a scheme under the Provident Fund Ordinance (Cap. 485)"))[-1]
+    quote = "do not apply to a scheme under the Provident Fund Ordinance (Cap. 485)"
+    assert claim(c, "A scheme under the Provident Fund Ordinance (Cap. 485) is left out.", quote, laws=HELD)[0]
+    assert not claim(c, "A scheme under the Pension Ordinance (Cap. 89) is left out.", quote, laws=HELD)[0]
+
+
+def test_a_case_must_be_the_quoted_case():
+    second = next(c for c in make_judgment_chunks("case", CASE) if c["section"] == "para. 2")
+    quote = "A figure in an earlier draft has no contractual effect"
+    good = ["In Alpha Ltd v Omega Ltd the court gave the figure no effect.", "[2024] HKCFI 90001, paragraph 2: the figure has no effect.", "In Alpha v Omega the figure had no effect."]
+    wrong = ["In Smith v Omega Ltd the figure had no effect.", "[2024] HKCFI 90002: the figure has no effect.", "[2024] HKCFI 90001, paragraph 1: the figure has no effect.",
+             "Under section 7 the figure has no effect.", "In Re Ghost the figure had no effect."]
+    assert [bool(claim(second, t, quote, laws=HELD)[0]) for t in good + wrong] == [True] * 3 + [False] * 5
+
+
+def test_the_app_knows_which_laws_it_holds(world):
+    world.add_matter("m_law", "ma", make_chunks("m_law", "d", "1. Law. Section 3 of Cap. 71 applies to this term. Cap. 999 applies too."))
+    world.gate.grant("alice", "m_law")
+    assert world.check("alice", "m_law", "Section 3 of Cap. 71 applies.", "Section 3 of Cap. 71 applies to this term") is None
+    assert "Cap. 999" in world.check("alice", "m_law", "Cap. 999 applies.", "Cap. 999 applies too")
+
+
 def test_check_command_needs_access_and_gives_the_reason(world):
     world.add_matter("m_pay", "ma", make_chunks("m_pay", "d", "1. Price. The Buyer shall pay HK$88,000,000."))
     world.gate.grant("alice", "m_pay")

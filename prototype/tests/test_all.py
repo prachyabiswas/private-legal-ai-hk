@@ -14,9 +14,11 @@ from pathlib import Path
 
 import pytest
 
+import demo
 from demo import quote_only
 from legal_ai.app import App
 from legal_ai.audit import sha
+from legal_ai.crypto_store import UnsafeFolder
 from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm
 from legal_ai.llm import PromptTooLong, build_messages, ollama_generate
 from legal_ai.retrieve import HashEmbedder, detect_chapters
@@ -74,7 +76,7 @@ def world(tmp_path):
         seen.update(ids=[c["id"] for c in s], text=" ".join(c["parent"] for c in s), style=style)
         return honest(q, s)
 
-    app = App(str(tmp_path), HashEmbedder(), spy)
+    app = App(tmp_path / "run", tmp_path / "keys", HashEmbedder(), spy)
     app.add_authority(make_authority_chunks("cap71_en", LAW))
     app.add_matter("m_acme", "ma", make_chunks("m_acme", "spa", ACME_EN) + make_chunks("m_acme", "spa_zh", ACME_ZH)
                    + make_chunks("m_acme", "disc", ACME_BAD) + make_chunks("m_acme", "draft", ACME_OLD, superseded=True))
@@ -151,6 +153,39 @@ def test_change_while_the_model_is_writing_withholds_the_answer(world, change):
         assert not world._index            # nothing decrypted is left in memory
 
 
+# ---- run folder and key folder ------------------------------------------------------------------------------------
+REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("run,keys", [
+    (REPO / "prototype/run", "keys"), ("run", REPO / "keys"), (REPO, "keys"),                      # inside this repo
+    ("OneDrive/run", "keys"), ("run", "OneDrive - Some Firm/keys"), ("run", "ONEDRIVE/deep/keys"),  # by its name
+    ("synced/run", "keys"), ("run", "synced"), ("run", "other/../synced/keys"),                     # by the setting of OneDrive
+    ("run", "run/keys"), ("keys/run", "keys"), ("run", "run"),                                       # keys and data must be apart
+])
+def test_run_folder_in_a_synced_folder_is_refused(tmp_path, monkeypatch, run, keys):
+    monkeypatch.setenv("OneDriveCommercial", str(tmp_path / "synced"))
+    before = sorted(REPO.glob("*")), sorted(tmp_path.rglob("*"))
+    with pytest.raises(UnsafeFolder) as e:
+        App(tmp_path / run, tmp_path / keys, HashEmbedder(), honest)
+    assert "legal-ai-" in str(e.value)                                                               # names a safe folder
+    assert before == (sorted(REPO.glob("*")), sorted(tmp_path.rglob("*")))                           # nothing was made there
+
+
+def test_keys_are_in_their_own_folder(world, tmp_path):
+    run, keys = ({p.name for p in (tmp_path / f).rglob("*") if p.is_file()} for f in ("run", "keys"))
+    assert any(n.endswith(".key") for n in keys) and not any(n.endswith(".key") for n in run)
+    assert "m_acme.enc" in run and not any(n.endswith(".enc") for n in keys)
+
+
+def test_the_demo_uses_the_agreed_folders_and_refuses_a_bad_one(capsys):
+    a = demo.options(["--dataset", "x"])
+    assert Path(a.run_dir) == Path.home() / "legal-ai-demo" and Path(a.key_dir) == Path.home() / "legal-ai-keys"
+    with pytest.raises(SystemExit):
+        demo.build(demo.options(["--dataset", "x", "--embedder", "hash", "--llm", "none", "--run-dir", str(REPO / "prototype/run")]))
+    assert not (REPO / "prototype/run").exists()
+
+
 # ---- erasure and audit (R2, R4) ----------------------------------------------------------------------------------
 def test_revocation_erases_and_audit_survives(world):
     h = world.ask("alice", "m_acme", Q)["audit_hash"]
@@ -199,9 +234,9 @@ def test_audit_chain_survives_concurrent_requests(world):
     assert world.audit.verify() and len(world.audit.records()) == 60
 
 
-def test_audit_state_changes_when_the_law_text_changes(world):
+def test_audit_state_changes_when_the_law_text_changes(world, tmp_path):
     a = world.ask("alice", "m_acme", Q)["audit_hash"]
-    other = App(str(world.store.data.parent / "b"), HashEmbedder(), honest)
+    other = App(tmp_path / "run_b", tmp_path / "keys_b", HashEmbedder(), honest)
     other.add_authority(make_authority_chunks("cap71_en", LAW.replace("insurance", "carriage")))
     other._law_index()
     assert world.reconstruct(a)["state"]["law"] != other._law_sha

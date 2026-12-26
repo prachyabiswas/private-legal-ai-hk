@@ -18,10 +18,12 @@ Then type a question, or a command:
 import argparse
 import os
 import re
-import tempfile
+import sys
 import time
+from pathlib import Path
 
 from legal_ai.app import App
+from legal_ai.crypto_store import UnsafeFolder, safe_folders
 from legal_ai.llm import HOST, MODEL, ollama_generate
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core
@@ -46,11 +48,15 @@ def quote_only(question, hits, style=""):
 
 
 def build(a):
+    try:
+        safe_folders(a.run_dir, a.key_dir)      # before the models, which take a while to load
+    except UnsafeFolder as e:
+        sys.exit(f"REFUSED: {e}")
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), "cache")
     rer = None if a.reranker == "none" or a.embedder == "hash" else CrossEncoderReranker(a.reranker)
     gen = quote_only if a.llm == "none" else lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)
-    app = App(a.run_dir or tempfile.mkdtemp(prefix="legal_ai_"), emb, gen, "quote-only" if a.llm == "none" else a.model, rer)
+    app = App(a.run_dir, a.key_dir, emb, gen, "quote-only" if a.llm == "none" else a.model, rer)
     print("Loading the dataset ...")
     scans = load_core(app, a.dataset)
     if hasattr(emb, "save"):
@@ -88,7 +94,7 @@ def audit(app, h):
         print(f"    {'cited ' if s['chunk'] in r['cited'] else 'read  '}{s.get('name', s['chunk'])}  sha {s['sha'][:12]}  {s['check']}")
 
 
-def main():
+def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", required=True)
     p.add_argument("--embedder", default="BAAI/bge-m3")
@@ -96,8 +102,13 @@ def main():
     p.add_argument("--llm", choices=["ollama", "none"], default="ollama")
     p.add_argument("--model", default=MODEL)
     p.add_argument("--host", default=HOST)
-    p.add_argument("--run-dir", help="where keys, encrypted matters and the audit log go (default: a new temporary folder)")
-    app = build(p.parse_args())
+    p.add_argument("--run-dir", default=str(Path.home() / "legal-ai-demo"), help="encrypted matters and the audit log (default: %(default)s)")
+    p.add_argument("--key-dir", default=str(Path.home() / "legal-ai-keys"), help="the keys, never in the run folder (default: %(default)s)")
+    return p.parse_args(argv)
+
+
+def main():
+    app = build(options())
     user, matter = "amy.wong", "M-2025-014"
     while True:
         try:

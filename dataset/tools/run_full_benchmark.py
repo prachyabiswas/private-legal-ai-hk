@@ -167,7 +167,7 @@ def main(argv=None):
             raise PromptTooLong()
         return r["text"]
     gen = (lambda q, h, s: ollama_generate(q, h, s, a.model, a.host, ask_saved)) if llm else (lambda q, h, s: {"claims": []})
-    app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), emb, gen, a.model, rer)
+    app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), tempfile.mkdtemp(prefix="hk_legal_keys_"), emb, gen, a.model, rer)
     print("[2/5] Loading law and core matters (the first run with a real embedding model is slow; later runs use the cache)")
 
     def loaded(what):

@@ -5,7 +5,7 @@ import threading
 import numpy as np
 
 from .audit import Audit, sha
-from .crypto_store import MatterStore
+from .crypto_store import MatterStore, safe_folders
 from .gate import Gate
 from .ingest import norm
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
@@ -23,9 +23,11 @@ TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter neve
 
 
 class App:
-    def __init__(self, root, embedder, generate, model_name="local-llm", reranker=None):
-        """generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}"""
-        self.store, self.gate, self.audit = MatterStore(root), Gate(), Audit(f"{root}/audit.jsonl")
+    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None):
+        """`root` is the run folder: encrypted matters and the log. `keys` is the key folder.
+        generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}"""
+        self.root, self.keys = safe_folders(root, keys)
+        self.store, self.gate, self.audit = MatterStore(self.root, self.keys), Gate(), Audit(self.root / "audit.jsonl")
         self.embedder, self.generate, self.model, self.reranker = embedder, generate, model_name, reranker
         self._lock = threading.RLock()  # every change of access or data, and every release of an answer, holds it
         self._index = {}                # (matter, include_superseded) -> CachedIndex, dropped on erasure

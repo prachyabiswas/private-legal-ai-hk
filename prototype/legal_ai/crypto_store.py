@@ -10,12 +10,45 @@ import numpy as np
 from cryptography.fernet import Fernet
 
 
+REPO = Path(__file__).resolve().parents[2]
+
+
+class UnsafeFolder(ValueError):
+    pass
+
+
+def _inside(path, folder):
+    path, folder = (Path(os.path.normcase(p)) for p in (path, folder))
+    return path == folder or folder in path.parents
+
+
+def safe_folder(path, what, instead):
+    """The real place of this folder. Refused inside this repo or OneDrive: keys saved there would be copied to the cloud,
+    and OneDrive could bring back a key that was destroyed. Nothing is created here."""
+    path = Path(path).expanduser().resolve()
+    cloud = [Path(v).resolve() for k, v in os.environ.items() if k.upper().startswith("ONEDRIVE") and v.strip()]
+    if any(part.lower().startswith("onedrive") for part in path.parts) or any(_inside(path, c) for c in cloud):
+        where = "inside OneDrive"
+    elif _inside(path, REPO):
+        where = "inside this repo"
+    else:
+        return path
+    raise UnsafeFolder(f"the {what} is {where}: {path}. Use a folder outside both, such as {Path.home() / instead}")
+
+
+def safe_folders(run, keys):
+    """Both folders, or an error. A copy of the run folder must never hold the keys."""
+    run, keys = safe_folder(run, "run folder", "legal-ai-demo"), safe_folder(keys, "key folder", "legal-ai-keys")
+    if _inside(keys, run) or _inside(run, keys):
+        raise UnsafeFolder(f"the run folder and the key folder must be apart, such as {Path.home() / 'legal-ai-demo'} and {Path.home() / 'legal-ai-keys'}")
+    return run, keys
+
+
 class MatterStore:
     """Keeps no decrypted copy. The only plaintext in memory is the search index in App, dropped on erasure."""
 
-    def __init__(self, root):
-        self.data = Path(root) / "data"
-        self.keys = Path(root) / "keys"  # in production: a separate device or HSM, not the same disk
+    def __init__(self, root, keys):
+        self.data, self.keys = Path(root) / "data", Path(keys)      # in production the keys are on a separate device or HSM
         self.data.mkdir(parents=True, exist_ok=True)
         self.keys.mkdir(parents=True, exist_ok=True)
 

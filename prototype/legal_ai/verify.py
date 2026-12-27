@@ -1,7 +1,8 @@
 """Citation verifier: the model's word is never the source of truth. Code checks every claim (R4, R5).
 
 A claim survives only if
-  1. its quote is word for word in the text of the source it names (our own label does not count, capital letters may differ), and
+  1. its quote is word for word in the text of the source it names (our own label does not count; capital letters and
+     the form of quotation marks may differ), and
   2. every amount, percentage, date, time limit and other number of the claim is inside that same quote, compared by
      value (values.py), and
   3. it does not call a paper binding that is neither signed nor confirmed by a lawyer, and
@@ -17,6 +18,14 @@ from .names import foreign, without_names
 from .values import missing, read
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+MARKS = {m: f"[{marks}]" for marks in ("'’‘", '"“”') for m in marks}
+
+
+def _same_words(quote):
+    """The pattern of a quote. The official law prints ’ and “ ”, and a model writes ' and "."""
+    return "".join(MARKS.get(x) or re.escape(x) for x in quote)
 
 
 def body(src):
@@ -117,10 +126,10 @@ def verify(output, sources, laws=()):
         src, q, text = by_id.get(str(c.get("source"))), norm(str(c.get("quote", ""))), str(c.get("text", ""))
         if not src:
             why = "names a source that was not retrieved"
-        elif len(q) < (4 if CJK_RE.search(q) else 8) or not (found := re.search(re.escape(q), body(src), re.I)):
+        elif len(q) < (4 if CJK_RE.search(q) else 8) or not (found := re.search(_same_words(q), body(src), re.I)):
             why = "quote is not in the source"
         else:
-            q = found.group(0)                      # the words of the source, also where the model wrote another capital letter
+            q = found.group(0)                      # the words of the source, also where the model wrote another capital letter or another quotation mark
             bad = foreign(norm(text), q, src, laws)
             absent = missing(without_names(norm(text)), without_names(q))
             why = "; ".join(f"{start}{', '.join(x)}" for start, x in ((FOREIGN, bad), (ABSENT, absent)) if x) or None

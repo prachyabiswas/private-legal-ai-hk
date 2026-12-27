@@ -179,7 +179,9 @@ class Request:
         return [k for k, _ in self.form.parts if any(fits_rule(PARTS[k].rule, h) for h in self.hits)]
 
     def schema(self, repair=False):
-        line = {"type": "object", "required": ["text", "source", "quote"], "additionalProperties": False, "properties": {x: {"type": "string"} for x in ("text", "source", "quote")}}
+        # without a smallest length, a small model leaves the quote of an issue or a next step empty, and the line is lost
+        line = {"type": "object", "required": ["text", "source", "quote"], "additionalProperties": False,
+                "properties": {"text": {"type": "string"}, "source": {"type": "string", "minLength": 2}, "quote": {"type": "string", "minLength": 8}}}
         note = {"type": "object", "additionalProperties": False, "required": [] if repair else self.keys,
                 "properties": {k: {"type": "array", "maxItems": MOST, "items": line} for k in self.keys}}
         return note if self.form.job != "issues" else {"type": "object", "additionalProperties": False, "required": ["rows"], "properties": {"rows": {"type": "array", "maxItems": ROWS, "items": note}}}

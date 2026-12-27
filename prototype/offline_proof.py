@@ -233,7 +233,7 @@ def run(a, home):
 def report(a, facts, steps, rows, before, after, looks):
     wrong = [f"{r.who} {r.what} {r.address}" for r in rows if not r.allowed] + [f"{address} could be reached {when}" for when, found in (("before the run", before), ("after the run", after)) for address in found] \
         + [f"this step did not work: {title}" for title, _, _, ok in steps if not ok] + ([] if len(steps) == len(STEPS) + 3 else ["not all steps ran"]) \
-        + ([] if looks else ["the connections of Ollama were not watched: pip install psutil"])
+        + ([] if looks or a.llm == "none" else ["the connections of Ollama were not watched: pip install psutil"])
     lines = ["# Offline proof", "", f"**{'NOT PASSED' if wrong else 'PASSED'}**" + (":" if wrong else ". The network was off, every step worked, and only 127.0.0.1 was used."), *(f"- {w}" for w in wrong), "",
              "| | |", "| --- | --- |", *(f"| {k} | {v} |" for k, v in facts.items()),
              f"| Can be reached outside this computer, before and after the run | {', '.join(before) or 'nothing'} / {', '.join(after) or 'nothing'} |", "",

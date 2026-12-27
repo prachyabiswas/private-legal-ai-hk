@@ -3924,3 +3924,21 @@ def test_the_proof_runs_without_ipv6(proof, monkeypatch):
     monkeypatch.setattr(App, "revoke", revoke)
     code, said = proof()
     assert code == 0 and "::1" not in said and socket.has_ipv6 == before
+
+
+def test_a_quote_may_differ_in_the_form_of_quotation_marks_and_the_text_of_the_source_is_shown():
+    law = make_authority_chunks("cap622_en", "724. When Court may order remedies\nThe Court may act if the company’s affairs are “unfairly prejudicial” to a member.")
+    say = lambda quote: verify({"claims": [{"text": "The Court may act on unfair prejudice.", "source": "S1", "quote": quote}]}, law)
+    kept, dropped = say("the company's affairs are \"unfairly prejudicial\" to a member")
+    assert not dropped and kept[0]["quote"] == "the company’s affairs are “unfairly prejudicial” to a member"
+    for wrong in ("the companys affairs are unfairly prejudicial", "the company's affair's are \"unfairly", "the company\"s affairs are"):
+        assert not say(wrong)[0]
+
+
+@pytest.mark.parametrize("job", ["risk", "issues"])
+def test_the_form_of_a_job_allows_no_line_without_a_quote(whole, monkeypatch, job):
+    asked = told(whole, monkeypatch, lambda request: {})
+    whole.ask("amy.wong", "M-2025-014", "clause 9.2" if job == "risk" else "", job=job)
+    for repair in (False, True):
+        said = json.dumps(asked[0][0].schema(repair))
+        assert said.count('"quote": {"type": "string", "minLength": 8}') == said.count('"quote": {') >= 2 and '"source": {"type": "string", "minLength": 2}' in said

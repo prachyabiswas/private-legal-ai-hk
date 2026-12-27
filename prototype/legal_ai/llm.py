@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from http.client import HTTPException
 from time import sleep
+from urllib.parse import urlsplit
 
 from .ingest import norm, question_language
 from .verify import ABSENT, FOREIGN, WRONG_LANGUAGE
@@ -78,12 +79,22 @@ class TooLittleMemory(OSError):
                          "close other programs and ask again")
 
 
+connect = urllib.request.build_opener(urllib.request.ProxyHandler({})).open      # never through a proxy, which could be another computer
+
+
+def own_computer(host):
+    """The address of the model server, or an error: client text never goes to another computer."""
+    if urlsplit(host).hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("the model server must run on this computer, such as http://127.0.0.1:11434")
+    return host
+
+
 def _chat_request(body, host, timeout):
     """HTTP 500 mostly means that the model did not fit in the free memory at that moment. So there is one more try."""
     for last in (False, True):
-        req = urllib.request.Request(f"{host}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        req = urllib.request.Request(f"{own_computer(host)}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with connect(req, timeout=timeout) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
             if re.search(rb"exceed|too long", e.read(), re.I):
@@ -121,8 +132,8 @@ def forget(model=MODEL, host=HOST, unload_within=60, load_within=180):
     server does not list the model any more. Then the model is loaded again as a question loads it, so that the next one is fast.
     Returns {"cleared", "loaded", "why"}. Nothing here may stop a withdrawal, so no error leaves this function."""
     def send(path, body=None, timeout=30):
-        req = urllib.request.Request(host + path, json.dumps(body).encode() if body else None, {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        req = urllib.request.Request(own_computer(host) + path, json.dumps(body).encode() if body else None, {"Content-Type": "application/json"})
+        with connect(req, timeout=timeout) as r:
             return json.loads(r.read())
 
     def listed():

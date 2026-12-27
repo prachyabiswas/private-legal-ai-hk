@@ -14,3 +14,6 @@ prototype/cache/
 prototype/run/
 dataset/benchmark_results/cache/
 dataset/benchmark_results/smoke_*
+
+# the result of prototype/offline_proof.py
+offline_proof.md

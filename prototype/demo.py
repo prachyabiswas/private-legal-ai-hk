@@ -50,7 +50,7 @@ from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedE
 from legal_ai.gate import PARTNERS, RISK_PARTNER
 from legal_ai.page_view import PageServer
 from legal_ai.practice_pack import NoteRefused
-from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_job, ollama_repair, ollama_shorten
+from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_job, ollama_repair, ollama_shorten, own_computer
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
 
@@ -116,7 +116,9 @@ quote_only.wait = 0
 def build(a):
     try:
         safe_folders(a.run_dir, a.key_dir)      # before the models, which take a while to load
-    except UnsafeFolder as e:
+        if a.llm != "none":
+            own_computer(a.host)
+    except (UnsafeFolder, ValueError) as e:
         sys.exit(f"REFUSED: {e}")
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), Path(__file__).parent / "cache")     # public law only

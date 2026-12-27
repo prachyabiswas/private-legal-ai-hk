@@ -6,5 +6,7 @@ pdfplumber
 # read scans, with the network off: the models are inside the rapidocr package. Not rapidocr-onnxruntime, which does not install on Python 3.14
 rapidocr
 onnxruntime
+# sees the connections of the model server, only for offline_proof.py
+psutil
 # real models
 sentence-transformers

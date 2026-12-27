@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import erase, events, jobs, links, practice_pack
+from . import erase, events, jobs, links, page_view, practice_pack
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
@@ -90,6 +90,8 @@ class App:
         self._closed = {}               # every closed matter -> team
         self._habits = {}               # closed matter -> what was learned from it, see practice_pack.learn
         self._approved = set()          # keyed fingerprints of the pack items that a partner approved
+        self._views = {}                # secret address -> page_view.View, dropped as soon as the access ends
+        self.file_of = lambda matter, doc: None         # the file of a paper in the files of the firm
         self.read_closed = None         # read_closed(matter) gives the parties and the texts of a closed matter, from the files of the firm. They are not kept here
         self._ended = Counter()         # lawyer -> how many sessions were ended. An answer belongs to the session it was asked in
         self._seeded = []               # which first lists of lawyers were taken in
@@ -155,8 +157,9 @@ class App:
                 return False
             return (self.store.try_load(matter, part) or {}).get("made") == made
 
-    def add_matter(self, matter, team, chunks, made=None, unread=()):
-        """`unread` has one line for each paper that could not be read, or not in full: {"doc", "unread": why, ...}."""
+    def add_matter(self, matter, team, chunks, made=None, unread=(), files=None):
+        """`unread` has one line for each paper that could not be read, or not in full: {"doc", "unread": why, ...}.
+        `files` is {paper: {"hash": of its file, "boxes": the places of the lines of a scan}}, for the page beside a quote."""
         self.intake(matter)
         vecs = self._encode(chunks, self.embedder.encode)
         with self._lock:
@@ -167,7 +170,7 @@ class App:
             for c in [*chunks, *unread]:
                 numbers.setdefault(c["doc"], len(numbers) + 1)
             chunks, unread = ([{**c, "doc_no": numbers[c["doc"]]} for c in cs] for cs in (chunks, unread))
-            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version(), unread=unread, links=links.find(chunks), events=events.find(chunks))
+            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version(), unread=unread, links=links.find(chunks), events=events.find(chunks), files=files or {})
             self.gate.add_matter(matter, team)
             self._forget(matter)
             self._save()
@@ -711,6 +714,43 @@ class App:
             which["about"] = c["about"]
         return {**which, "fp": self._passage(c), "kind": c["kind"], "version": c["eff_from"], "superseded": c["superseded"], "flagged": c["flagged"]}
 
+    # ---- the page beside a quote (F24) -------------------------------------------------------------------------------------
+    def open_view(self, user, matter, r, cards, start=0):
+        """A new secret address for the claims of one answer. `cards` is what the page writes about each claim."""
+        who = {**self._names(user, matter), "of": r["audit_hash"][:24]}
+        with self._lock:
+            if not self._may_open(user, matter):
+                self.audit.append(**who, outcome="denied")
+                raise PermissionError(f"{user} may not open {matter}")
+            token = secrets.token_urlsafe(24)
+            self._views[token] = page_view.View(self, user, matter, self._ended[user], r["answer"], cards, start)
+            self.audit.append(**who, outcome="page_shown", claims=len(r["answer"]))
+            return token
+
+    def viewed(self, token):
+        """The view behind an address, or None. Whoever loses the access does not get it back with the same address."""
+        with self._lock:
+            view = self._views.get(token)
+            if view and not (self._may_open(view.user, view.matter) and view.session == self._ended[view.user]):
+                del self._views[token]
+                return None
+            return view
+
+    def close_views(self, user=None):
+        with self._lock:
+            self._views = {t: v for t, v in self._views.items() if user and v.user != user}
+
+    def paper_of(self, view, claim):
+        """(passage, file, what intake kept about the file, all passages of that paper) of a claim, after another access check."""
+        with self._lock:
+            self.gate.check(view.user, view.matter)
+            law = next((c for c in self.authority["chunks"] if c["id"] == claim["chunk"]), None)
+            if law:
+                return law, None, {}, []
+            m = self.store.load(view.matter)
+        passage = next(c for c in m["chunks"] if c["id"] == claim["chunk"])
+        return passage, self.file_of(view.matter, passage["doc"]), m.get("files", {}).get(passage["doc"], {}), [c for c in m["chunks"] if c["doc"] == passage["doc"]]
+
     # ---- changes ------------------------------------------------------------------------------------------------
     # `by` is the name of the person who recorded the change
     def grant(self, user, matter, by="system"):
@@ -841,6 +881,7 @@ class App:
         self._approved &= {self._item(t, i) for t in PARTNERS.values() for i in self._pack(t)}      # an item that comes back later waits again
         self._save()                            # from here on it is withdrawn, also if the computer stops now
         self._forget(matter)
+        self._views = {t: v for t, v in self._views.items() if v.matter != matter}
         if hasattr(self.embedder, "forget"):    # while its text can still be read
             self.embedder.forget([c["text"] for c in papers["chunks"]])
         self.store.erase(matter)

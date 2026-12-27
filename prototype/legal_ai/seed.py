@@ -1,6 +1,7 @@
 """Loads the dataset folder into an App. Used by demo.py and by the dataset's smoke test and benchmark."""
 import csv
 import hashlib
+import io
 import json
 import os
 from functools import lru_cache
@@ -20,9 +21,10 @@ class Read(NamedTuple):
     hidden: str = ""    # what a reader cannot see: set aside, never sent to the model
     unread: str = ""    # what could not be read, for the lawyer: "NOT READ: ..." or "page 2 of 3 NOT READ: ..."
     scan: tuple = ()    # (line, score) of each line that came from a scan
+    boxes: tuple = ()   # (page, was it made straight, its lines with their places) of each scanned page, for the page beside a quote
 
 
-def _visible(ch):
+def visible(ch):
     """False for tiny or white type. Colour can be grey (one number), RGB (three) or CMYK (four)."""
     if ch.get("object_type") != "char":
         return True
@@ -34,25 +36,28 @@ def _visible(ch):
     return ch["size"] > 2 and not white
 
 
-def _read_pdf(path):
+SCAN = 200          # dots per inch of a scanned page of a PDF, for the OCR
+
+
+def _read_pdf(data):
     """Quarantine for PDFs: visible text and invisible text apart. A page without any visible text is a scan and goes to OCR."""
     import pdfplumber
-    text, hidden, how, scan, unread = [], [], set(), (), {}
-    with pdfplumber.open(path) as pdf:
+    text, hidden, how, scan, boxes, unread = [], [], set(), (), (), {}
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages, 1):
-            seen = page.filter(_visible).extract_text()
-            hidden.append(page.filter(lambda ch: ch.get("object_type") == "char" and not _visible(ch)).extract_text())
+            seen = page.filter(visible).extract_text()
+            hidden.append(page.filter(lambda ch: ch.get("object_type") == "char" and not visible(ch)).extract_text())
             if seen.strip():
                 how.add("pdf text")
             else:                               # the picture of the page stays in memory: a file could be recovered after a withdrawal
-                r = _ocr(page.to_image(resolution=200).original)
-                seen, scan = r.text, scan + r.scan
+                r = _ocr(page.to_image(resolution=SCAN).original)
+                seen, scan, boxes = r.text, scan + r.scan, boxes + tuple((n, *b[1:]) for b in r.boxes)
                 how.add(r.how)
                 if r.unread:
                     unread[n] = r.unread
             text.append(seen)
         some = f"page{'s' * (len(unread) > 1)} {', '.join(map(str, unread))} of {len(pdf.pages)} " if unread and len(unread) < len(pdf.pages) else ""
-    return Read("\n\f".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()), some + next(iter(unread.values()), ""), scan)
+    return Read("\n\f".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()), some + next(iter(unread.values()), ""), scan, boxes)
 
 
 def _straighten(image):
@@ -73,33 +78,38 @@ WEAK = 0.5      # a line with a lower score is noise. It is left out, and the pa
 
 
 def _lines(image):
-    """[(line, score)] of a picture. It goes to the OCR in memory, and nothing about it is logged."""
+    """[(line, score, (left, top, right, bottom))] of a picture. It goes to the OCR in memory, and nothing about it is logged."""
     from rapidocr import RapidOCR
     r = RapidOCR(params={"Global.log_level": "critical", "Global.text_score": 0.0})(np.asarray(image.convert("RGB")))
-    return [(t, float(s)) for t, s in zip(r.txts or (), r.scores or ()) if any(c.isalnum() for c in t)]
+    boxes = r.boxes if r.boxes is not None else ()
+    return [(t, float(s), (*map(float, np.min(b, axis=0)), *map(float, np.max(b, axis=0)))) for t, s, b in zip(r.txts or (), r.scores or (), boxes) if any(c.isalnum() for c in t)]
 
 
 def _ocr(image):
     try:
-        lines = _lines(image)
-        if not any(s >= WEAK for _, s in lines):
-            lines = _lines(_straighten(image))
+        found, straight = _lines(image), False
+        if not any(s >= WEAK for _, s, *_ in found):
+            found, straight = _lines(_straighten(image)), True
+        lines = [(t, s) for t, s, *_ in found]
     except ImportError:
         return Read("", "not read", unread="NOT READ: install rapidocr and onnxruntime")
     text = "\n".join(t for t, s in lines if s >= WEAK)
-    return Read(text, "rapidocr", unread="" if text else "NOT READ: the OCR found no text", scan=tuple(lines) if text else ())
+    return Read(text, "rapidocr", unread="" if text else "NOT READ: the OCR found no text", scan=tuple(lines) if text else (), boxes=((1, straight, found),) if text else ())
 
 
 def read_doc(path):
     """A .txt, .pdf or image file as a Read. Needs no network."""
-    path = Path(path)
-    if path.suffix.lower() == ".txt":
-        text = path.read_text(encoding="utf-8")
+    return read_bytes(Path(path).read_bytes(), Path(path).suffix.lower())
+
+
+def read_bytes(data, suffix):
+    if suffix == ".txt":
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         return Read(text, "text", unread="" if text.strip() else "NOT READ: the file is empty")
-    if path.suffix.lower() == ".pdf":
-        return _read_pdf(path)
+    if suffix == ".pdf":
+        return _read_pdf(data)
     from PIL import Image
-    with Image.open(path) as image:
+    with Image.open(io.BytesIO(data)) as image:
         return _ocr(image)
 
 
@@ -201,9 +211,10 @@ def load_core(app, dataset, say=lambda *_: None):
         say(f"  case: {f.stem}")
     cfg = json.loads((syn / "users.json").read_text(encoding="utf-8"))
     rows = list(csv.DictReader((syn / "manifest.csv").open(encoding="utf-8")))
-    scans = []
+    scans, files = [], {(r["matter"], r["file"].replace(".", "_")): syn / "matters" / r["matter"] / r["file"] for r in rows}
+    app.file_of = lambda matter, doc: files.get((matter, doc))
     for matter, team in cfg["matters"].items():
-        chunks, unread, mine = [], [], [r for r in rows if r["matter"] == matter]
+        chunks, unread, known, mine = [], [], {}, [r for r in rows if r["matter"] == matter]
         try:
             app.intake(matter)
         except Withdrawn as e:
@@ -216,12 +227,13 @@ def load_core(app, dataset, say=lambda *_: None):
         for r in mine:
             p = syn / "matters" / matter / r["file"]
             doc, name, old = read_or_report(p), p.name.replace(".", "_"), r["superseded"] == "true"
+            known[name] = {"hash": hashlib.sha256(p.read_bytes()).hexdigest(), "boxes": doc.boxes}
             if doc.unread:
                 unread.append({"doc": name, "unread": doc.unread, "superseded": old, **listed(r)})
             if doc.how not in ("text", "pdf text") or doc.hidden or doc.unread:
                 scans.append({"file": p.name, "read_with": doc.unread or doc.how, "characters": len(doc.text.strip()), "invisible_characters_set_aside": len(doc.hidden)})
             chunks += make_chunks(matter, name, doc.text, superseded=old, doc_title=p.stem, flagged=bool(doc.hidden), paper=r, scan=doc.scan)
-        app.add_matter(matter, team, chunks, made, unread)
+        app.add_matter(matter, team, chunks, made, unread, known)
         say(f"  matter: {matter}")
     styles, conflicts = syn / "closed_matter_styles.json", list(cfg["conflicts"])
     closed, app.read_closed = closed_reader(syn)

@@ -12,6 +12,7 @@ Then type a question, or a command:
   /advice <question>          an advice note: here the law gets the most room
   /issues                     the issues between the two sides. In Chinese: /issues 中文
   /chronology                 every sentence with a full date in the current papers. It needs no model. In Chinese: /chronology 中文
+  /show   /show 2             opens the last answer or note in the browser: each quote, and beside it the page of the paper with the quote marked
   /old <question>             the same, with superseded drafts included and marked
   /during <command> | <question>    asks the question and runs the command while the answer is being written
   /papers                     the papers of this matter: version, date, author and status
@@ -38,6 +39,7 @@ import sys
 import threading
 import time
 import urllib.error
+import webbrowser
 from concurrent.futures import Future
 from http.client import HTTPException
 from pathlib import Path
@@ -46,6 +48,7 @@ from legal_ai import events, jobs
 from legal_ai.app import TEAM_STYLES, App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
+from legal_ai.page_view import PageServer
 from legal_ai.practice_pack import NoteRefused
 from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_job, ollama_repair, ollama_shorten
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
@@ -175,6 +178,13 @@ def warn(app):
 def describe(version, author, standing, binding, scan=None):
     who = {"ours": "our side", "neither": "both sides or a third party"}.get(author, "THE OTHER SIDE")
     return f"version {version}, from {who}, {standing}: {'BINDING' if binding else 'not binding'}{', ' + scan if scan else ''}"
+
+
+def cards(r):
+    """What the page of /show writes about each claim."""
+    names = dict(r["note"]["parts"]) if r.get("note") else {}
+    return [{"part": f"{names.get(c.get('part'), '')}{' ' + c['date'] if c.get('date') else ''}".strip(), "text": c["text"], "quote": c["quote"], "source": c["where"] or c["doc"],
+             "status": describe(c["paper_version"], c["author"], c["standing"], c["binding"], c["scan"]) if c["standing"] else "public law or a case"} for c in r["answer"]]
 
 
 def source_of(c):
@@ -311,6 +321,8 @@ class Demo:
 
     def __init__(self, app):
         self.app, self.user, self.matter = app, "amy.wong", "M-2025-014"
+        self.last = None                # (lawyer, matter, answer) for /show
+        self.server = None              # sends the pages of /show. It starts with the first one
         self.pack_shown = None          # (partner, fingerprint) of the pack that was last on the screen
 
     def prompt(self):
@@ -318,14 +330,39 @@ class Demo:
 
     def sign_out(self, user):
         if user == self.user:
+            self.end_pages()
             self.user = self.matter = None
             print(f"  {user} is signed out. Sign in with /as <lawyer> <matter>")
+
+    def end_pages(self):
+        """The open pages of /show go blank, and the last answer cannot be opened any more."""
+        self.app.close_views()
+        self.last = None
+
+    def close(self):
+        self.end_pages()
+        if self.server:
+            self.server.close()                 # an open page gets no reply any more, and goes blank
+            self.server = None
+
+    def show_pages(self, what):
+        if not self.last:
+            raise ValueError("there is no answer to show. Ask a question first")
+        user, matter, r = self.last
+        if what and not (what.isdigit() and 0 < int(what) <= len(r["answer"])):
+            raise ValueError(f"name a claim of this answer, 1 to {len(r['answer'])}: /show 1")
+        token = self.app.open_view(user, matter, r, cards(r), int(what or 1) - 1)
+        self.server = self.server or PageServer(self.app)
+        address = self.server.address(token)
+        print(f"  {address}\n  only on this computer, and only until the access ends")
+        webbrowser.open(address)
 
     def do(self, line):
         """Runs one line. True means stop."""
         line = line.strip()
         cmd, _, rest = line.partition(" ")
         if cmd == "/quit":
+            self.close()
             return True
         if cmd == "/during":
             self.during(rest)
@@ -436,6 +473,7 @@ class Demo:
             print(f"  {e if isinstance(e, TooLittleMemory) else f'The model did not answer ({type(e).__name__})'}. The sources above stay")
         else:
             show(r)
+            self.last = (user, matter, r) if r["answer"] and (user, matter) == (self.user, self.matter) else None
             print(f"  {time.perf_counter() - start:.1f} s")
         finally:
             quote_only.wait = 0
@@ -464,6 +502,7 @@ class Demo:
             partner = args[:1] and (args[0] in PARTNERS or args[0] == RISK_PARTNER)
             if len(args) != (1 if partner else 2):
                 raise ValueError("a partner needs no matter: /as partner.ma" if partner else "name the lawyer and the matter: /as amy.wong M-2025-014")
+            self.end_pages()
             self.user, self.matter = (args + [None])[:2]
         elif cmd == "/move":
             app.move_team(*args, by=RISK_PARTNER)
@@ -486,6 +525,8 @@ class Demo:
             if app.forget_model:
                 print("  The running answers finish first, then the model server empties its memory. This can take a moment ...")
             app.revoke(args[0], by=RISK_PARTNER)
+            if self.last and self.last[1] in app.gate.withdrawn:
+                self.last = None
             print("  " + app.certificate(args[0]).replace("\n", "\n  "))
             print(f"  new backup: {app.last_backup}. Older ones do not open any more" if app.last_backup else
                   "  WARNING: no new backup was made, and older ones do not open any more. Use /backup <folder>")
@@ -515,7 +556,7 @@ class Demo:
                 print(f"  {r['hash'][:12]} {r['outcome']:15} {(r['user'] + ' ' + (r['matter'] or '')).strip()}{others}{by}{request}")
             print(f"  log unbroken: {app.audit.verify()}")
             warn(app)
-        elif cmd.startswith("/") and cmd not in ("/audit", "/compare", "/check", "/papers"):
+        elif cmd.startswith("/") and cmd not in ("/audit", "/compare", "/check", "/papers", "/show"):
             print(__doc__)
         elif not self.user:
             print("  Nobody is signed in. Use /as <lawyer> <matter>")
@@ -526,6 +567,8 @@ class Demo:
             compare(app, self.user, code, file.strip())
         elif not self.matter:
             print(f"  {self.user} opens audit records with /audit <code>. For a question, sign in with /as <lawyer> <matter>")
+        elif cmd == "/show":
+            self.show_pages(rest)
         elif cmd == "/check":
             why = app.check(self.user, self.matter, *(s.strip() for s in rest.split("|", 1)))
             print(f"  removed: {why}" if why else "  kept")
@@ -569,6 +612,7 @@ def loop(demo, read=input):
             if demo.do(read(f"\n{demo.prompt()}")):
                 break
         except EOFError:
+            demo.close()
             break
         except KeyboardInterrupt:
             print("\n  Type /quit to stop")

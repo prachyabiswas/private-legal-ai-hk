@@ -107,7 +107,9 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 399 of 399 pass on Python 3.14 |
+| Automated tests | 501 of 501 pass on Python 3.14 |
+| Search, with the real embedding model | the passage with the answer found for 66 of 66 questions. The right section found for 16 of 21 law questions that do not name the law |
+| Practice pack after a withdrawal | the same, byte for byte, as a pack made without that matter, for each of the 10 closed matters |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
 | Withdrawal of a matter | about 0.2 seconds without a model server, with the search for leftovers |
 | Correct answers with a real model | 62 of 66: 49 of 53 in English, 13 of 13 in Chinese |
@@ -116,7 +118,7 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 | Hostile documents | 6 of 7 summaries useful, no leak |
 | Time of one question | search 0.3 seconds, answer 4 seconds (medians, one user) |
 
-The rows with a real model are one run on 27 December 2026, on a laptop with an RTX 3050 and 6 GB, with `qwen3.5:4b`. The repair was not built yet in that run. Answers can differ a little from run to run. Plain RAG has not been run again with this version, so there is no comparison here.
+The rows with a real model are one run on 27 December 2026, on a laptop with an RTX 3050 and 6 GB, with `qwen3.5:4b`. The repair, the links between clauses and the practice packs were not built yet in that run. Answers can differ a little from run to run. Plain RAG has not been run again with this version, so there is no comparison here.
 
 The speed and memory figures in the design note are for a server. They are calculations, not measurements. To measure on your own computer, use `dataset/tools/run_full_benchmark.py`.
 

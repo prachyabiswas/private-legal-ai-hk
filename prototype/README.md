@@ -63,13 +63,15 @@ The search compares the question with every passage in two ways, by meaning and 
 | One search, median | 73 s | **0.20 s** |
 | One search, slowest | not measured | 1.4 s |
 | The search found the passage with the answer | 66 of 66 | 66 of 66 |
-| Law questions that do not name the law: the right section is found | not measured | 6 of 6 |
+| Law questions that do not name the law: the right section is found | not measured | 16 of 21 |
 
 The reranker read about 21,000 characters for each question and found nothing more, so it is off. On a server with a graphics card you can switch it on with `--reranker BAAI/bge-reranker-v2-m3`, after you downloaded it.
 
-Law that is not close to the question is left out, so that a question about a hearing officer is not answered from the winding-up rules. The limit is a similarity of 0.60. In the benchmark, every law that a question needs has 0.65 or more, and those winding-up rules have 0.56. A law or a case that the question names, by number or by name, is always searched. The limit holds for `BAAI/bge-m3` only: another embedding model has none until you measure it.
+Law that is not close to the question is left out, so that a question about a hearing officer is not answered from the winding-up rules. The limit is a similarity of 0.60. In the benchmark, every law that a core question needs has 0.65 or more, and those winding-up rules have 0.56. Of the 21 extra law questions, which name no law, the search misses five: for three of them the limit leaves out the right section, and for two others rank higher. A law or a case that the question names, by number or by name, is always searched. The limit holds for `BAAI/bge-m3` only: another embedding model has none until you measure it.
 
 To measure it again without a language model: `python3 tools/run_full_benchmark.py --retrieval-only --no-baseline --skip-scale` in `dataset`.
+
+When a passage of the matter names another clause of the same paper, such as "subject to clause 10.3", that clause is put straight after it, at most four in one question. They take the places of the last passages, so on the long American contracts two answers of 48 are no longer among the sources.
 
 ## Where the demo keeps its files
 

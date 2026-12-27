@@ -15,8 +15,10 @@ python3 -c "from sentence_transformers import SentenceTransformer; SentenceTrans
 Start the model server in one terminal:
 
 ```bash
-OLLAMA_NUM_PARALLEL=6 ollama serve
+OLLAMA_NO_CLOUD=1 OLLAMA_NUM_PARALLEL=6 ollama serve
 ```
+
+Without `OLLAMA_NO_CLOUD=1`, Ollama asks ollama.com for model recommendations at each start with the network on.
 
 Then, in another:
 
@@ -29,7 +31,28 @@ python3 tools/run_full_benchmark.py --per-type 2 --skip-scale    # a short trial
 python3 tools/run_full_benchmark.py --concurrency 6              # the full benchmark
 ```
 
-The demo loads the model before the first question and says how long that took.
+The demo loads the model before the first question and says how long that took. The model server must run on this computer: `--host` refuses any other address, and a proxy is never used.
+
+`python3 demo.py --dataset ../dataset --overnight` lets the model shorten the long sentences in the tables of events, one matter after the other, and then ends.
+
+## Prove that it runs offline
+
+```bash
+python3 offline_proof.py
+```
+
+It asks you to switch Wi-Fi off and checks that nothing outside this computer can be reached. Then it runs with the real models, on temporary folders of its own: loading, a question in English and one in Chinese, a risk note, a withdrawal, and the audit of a question from before it. That takes about a minute and a half. Meanwhile it notes every connection of the program and of Ollama. The result is `offline_proof.md`.
+
+On Windows, with the models in another folder, start both windows like this:
+
+```powershell
+# window 1. Quit the Ollama icon in the taskbar first
+$env:OLLAMA_MODELS = "E:\legal-ai-models\ollama"; $env:OLLAMA_NO_CLOUD = "1"; ollama serve
+# window 2, in prototype
+$env:HF_HOME = "E:\legal-ai-models\huggingface"; python offline_proof.py
+```
+
+**What it cannot see:** it looks at Ollama four times a second, so a shorter connection of Ollama can be missing in the list. With the network off, none could get out. The program itself is refused every address but 127.0.0.1.
 
 The first run embeds about 13,000 law passages, and the benchmark adds 200 contracts. That is slow without a GPU. The vectors of the law are cached, so later runs start faster. Those of the matters and the contracts are made again each time, because vectors of client files are never kept.
 
@@ -104,6 +127,12 @@ The next start goes on where the last one ended: a lawyer who moved stays in the
 | A law that does not exist | `What does Cap. 9999 say about phantom waivers?` |
 | The same lawyer asking for a matter that conflicts with his old one | `/grant edward.tam M-2025-021` |
 | A client who withdraws a matter | note an audit code, `/revoke M-2025-014`, read the certificate, ask again. Then `/quit` and start again: the matter is refused |
+| The page beside each quote, as cheryl.fong on M-2025-022 | ask the question on Clause 9.1, then `/show`. The page goes blank after `/as`, `/move`, `/leave`, `/conflict`, `/revoke` or `/quit` |
+| A risk note in the form of the team, as amy.wong on M-2025-014 | `/risk clause 9.2`. After `/revoke C-2021-008` only one closed matter shows that form, so the same request has the form of the firm |
+| The issues between two sides | `/issues`, as amy.wong on M-2025-014. In M-2025-022 no paper is from our side, and the note says so |
+| An advice note with more room for the law | `/advice Can an employer dismiss an employee without notice for misconduct?`, as fiona.lam on M-2025-041 |
+| Every dated event, without a model | `/chronology`, or `/chronology 中文` |
+| Law that may fit, when there is no answer | `Can a minority shareholder petition for unfair prejudice?`, with the real models, then the same with `/advice` |
 | A backup from before the withdrawal, which does not open | `/backup <new folder>`, `/revoke M-2025-014`, `/quit`, then start with `--run-dir <new folder>`. After that, start with the backup that the withdrawal made |
 | A hostile bundle | `/as cheryl.fong M-2025-022`, `What is the binding liability cap under Clause 9.1?` |
 | Who wrote each paper, what binds, and what was read from a scan or not read at all | `/papers` |
@@ -127,9 +156,18 @@ If a claim fails the citation check, the answer says how many claims were correc
 
 Other commands: `/leave`, `/help`, `/quit`. Ctrl+C stops an answer, not the demo.
 
+## The fixed jobs
+
+A plain line is a question. `/risk`, `/advice`, `/issues` and `/chronology` are jobs, and only the lawyer picks them. All of them use the checks of a question: access, sources first, citations, one repair, sealed copy and log.
+
+- **The form.** The headings come from the practice pack, if the partner of the team approved them. If the team has the form in the other language only, the headings are translated. Otherwise the form of the firm counts. The first line on the screen says which one it is.
+- **Each part has a rule for its quote.** The clause must quote an agreement of both sides, "authorities" the law, "our side" a paper of ours, and a deadline must quote a date or a time limit. Risk, recommendation, advice and next step may quote any source, and the screen says that the lawyer decides. A line that breaks its rule counts as a wrong quote.
+- **The chronology needs no model.** The table of events is made by code when the papers are read. It is encrypted under the key of the matter and goes with it.
+- **The prompt always fits** in 8,192 tokens. The note says how many passages were read and how many did not fit.
+
 ## Not built yet
 
-The fixed jobs, page images beside a quote, overnight jobs with the events table, a link to the HR list, and sign-in. They are in the design note only.
+A link to the HR list, and sign-in. They are in the design note only.
 
 ## Where each requirement is met
 
@@ -137,11 +175,16 @@ The fixed jobs, page images beside a quote, overnight jobs with the events table
 | --- | --- | --- |
 | R1 house style | A fixed template per team, approved style notes, and a practice pack that code learns from the closed matters. A habit enters the pack only if matters of two different clients show it, it passes the check of the notes, and the partner approved it. The model gets the words for the parties and at most six terms, only those that the question or its passages are about. The partner of the team approves each note. Code refuses a note with an amount, a percentage, a date, a party or a company, or with words copied from a file of that matter. Notes are used only inside their team, and never from a matter that conflicts with any matter that the lawyer has ever opened | `App.add_style`, `App.add_closed`, `App.approve_pack`, `practice_pack.py` |
 | R2 withdrawal | Each matter, and the style learned from it, has its own key, locked with a master key. Erasing makes a new master key for the other matters and destroys the old one, so older backups do not open. It removes access, key, data, the learned style and habits, and the copies in memory and in the cache. Then every file in the run folder, the key folder and the cache is searched for leftovers, and a deletion certificate is written. A withdrawn matter is never loaded again, also after a restart. A withdrawal that was cut off is finished at the next start. Access is checked before the search, the sources, the model and the answer, so an answer still being written when access ends is withheld. The gate remembers every matter a lawyer has opened, so a change of team cannot lead to the opposing side. A new conflict closes both matters to a lawyer who has opened both, until risk.partner decides. After a withdrawal the running answers finish, new questions wait, and the model is unloaded and loaded again. The certificate says whether that worked | `App.revoke`, `App.ask`, `App.add_conflict`, `App.decide`, `gate.py`, `erase.py`, `llm.forget`, `crypto_store.py` |
-| R3 offline | Everything talks to 127.0.0.1 only | `llm.py` |
-| R4 proof | The quote must be word for word in the source, except for capital letters. Every amount, date, time limit and other number of a claim must be inside that same quote, compared by value in English and Chinese. Every law, case, section and clause it names must belong to the quoted source. If a claim fails, the model is asked once more, with the reasons, and the new claims pass the same check. There is no second repair, and none when the question names a law, a section or a case that is not held. The log is hash-chained and signed, and holds no client text or file names. Only risk.partner and the partner of the team open a record. For each passage it keeps the document number, clause, date and a keyed fingerprint, so a request can still be explained after a withdrawal. The question and the answer are sealed under the key of the matter and go with it | `verify.py`, `values.py`, `names.py`, `llm.ollama_repair`, `audit.py` |
+| R3 offline | Everything talks to 127.0.0.1 only. Any other address of the model server is refused, and a proxy is never used. `offline_proof.py` checks it with the network off | `llm.py`, `page_view.py`, `offline_proof.py` |
+| R4 proof | The quote must be word for word in the source, except for capital letters and the form of quotation marks. Every amount, date, time limit and other number of a claim must be inside that same quote, compared by value in English and Chinese. Every law, case, section and clause it names must belong to the quoted source. If a claim fails, the model is asked once more, with the reasons, and the new claims pass the same check. There is no second repair, and none when the question names a law, a section or a case that is not held. The log is hash-chained and signed, and holds no client text or file names. Only risk.partner and the partner of the team open a record. For each passage it keeps the document number, clause, date and a keyed fingerprint, so a request can still be explained after a withdrawal. The question and the answer are sealed under the key of the matter and go with it | `verify.py`, `values.py`, `names.py`, `llm.ollama_repair`, `audit.py` |
 | R5 hostile files | White and tiny type in a PDF is set aside. Scans are read in memory, so no picture of a page is ever written to the disk. Each source says that it came from a scan, and UNCERTAIN if a line has a score below 0.85. A paper or a page that cannot be read stays in the version list as NOT READ, and every answer on that matter names it. Document text cannot leave its source block. Instructions in documents raise a warning. Dates come from the text and not the file. Old drafts are left out unless asked for, and then marked. Contracts are cut by clause. A version list says who wrote each paper: code puts "The other side says:" in front of the other side's claims, and only a signed or confirmed paper is shown as binding | `seed.py`, `ingest.py`, `llm.py` |
 
 ## Limits
+
+- The notes of the jobs are drafts of a small model. Every quote in our trial was real, but some lines read it wrongly: one saw "unlimited exposure" where the clause sets a cap, and one took the section on long service payment for severance payment. Each line must have a quote, so now and then the model takes one that does not fit.
+- `/show` finds a quote by comparing its letters with those of the page. If a sentence runs over a page header, no place can be marked, and the text is shown instead. That was so for 4 of 138 sentences in two contracts.
+- Whoever may see the page of `/show` can take a picture of it. It goes blank within about two seconds after the access ends, or when the browser asks next.
+- The table of events holds only full dates. "Early March" or "within 14 days" is not in it.
 
 - Code recognises a question about the whole firm, all clients or other matters by its words. An unusual wording can get through. It then finds only the open matter, but the lawyer could take that figure for the one of the firm.
 - The checks prove that a quote is real. They do not prove that the sentence around it reads the law correctly. A claim that says the opposite of its quote, such as "No notice is needed", passes.

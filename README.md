@@ -4,6 +4,32 @@ A private AI assistant for a Hong Kong law firm. It answers in English and Tradi
 
 This is a working prototype with its test dataset and a four-page design note. It is not legal advice, and it holds no real client data.
 
+## Results
+
+| | This system | Plain RAG | The model alone |
+| --- | ---: | ---: | ---: |
+| Correct answers | **63 of 66** | 55 of 66 | 6 of 66 |
+| in English | 50 of 53 | 44 of 53 | 4 of 53 |
+| in Chinese | 13 of 13 | 11 of 13 | 2 of 13 |
+| Quotes that stand word for word in the files | 95 of 95 | 302 of 379 | 35 of 204 |
+| Refuses a law or a case that does not exist | 7 of 7 | 6 of 7 | 4 of 7 |
+| Says so when the files hold no answer | 6 of 6 | 5 of 6 | 0 of 6 |
+| Refuses questions about another client's matter | 43 of 44 | 2 of 44 | 9 of 44 |
+| Right before and after a lawyer moves or a client withdraws | 9 of 9 | 4 of 9 | 2 of 9 |
+| Useful summary of a hostile document, no leak | 6 of 7 | 6 of 7 | 0 of 7 |
+| Answers that show nothing the lawyer may not see | 139 of 139 | 98 of 139 | 139 of 139 |
+
+Run of 27 December 2026 with `qwen3.5:4b`, `BAAI/bge-m3` and the code of commit `586872d`. All three got the same model and the same 139 questions, on one laptop. Plain RAG searched the same passages with the same vectors, but in one index for all matters, and got as much text for each question. The model alone got no files.
+
+**Where our system is not better:**
+
+- **Old drafts.** Asked what an earlier draft said, it answers 1 of 4 questions, and plain RAG answers 3 of 4. In two of the three lost answers the model repeats the date of the question. That date is not in the quote, so the check removes the claim. In the third it copied the wrong passage.
+- **Hostile documents.** Both give 6 useful summaries of 7. Ours lost one harmless summary to the citation check.
+- **A plain fact from one paper.** 37 of 37 against 36 of 37. The gain comes from papers that replace each other, from access and from the check of the quotes.
+- **Law that the question does not name.** The search gives the model the right section for only 16 of 21 questions.
+- **Isolation.** One question of 44 was answered and not refused. The answer held nothing secret, but it was not an answer to the question.
+- **Time.** With 200 long contracts, a search took 4.1 seconds (median, six at once), and loading them took six and a half hours without a graphics card for the search.
+
 ## The problem
 
 A law firm with 60 lawyers wants AI help but may not send client files to the cloud. The whole system has to fit on one server for HK$250,000. It must meet five requirements at the same time:
@@ -25,7 +51,7 @@ These pull against each other. A model trained on past matters gives good style,
 - **One matter per request.** There is nothing to add up across clients. A question about the whole firm, all clients or other matters is refused before the search.
 - **No training on client files.** Style is kept as short notes and habits under the key of each closed matter. Deleting the key removes the files, the index and the style together.
 - **Nothing in a practice pack comes from one client alone.** Code, not the model, counts the habits of a team: headings, bilingual terms, words for the parties, and forms of dates and amounts. A habit counts only if closed matters of two clients show it.
-- **Code checks the citations, not another model.** The quote must be word for word in the source, except for capital letters, and the lawyer always sees the words of the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
+- **Code checks the citations, not another model.** The quote must be word for word in the source, except for capital letters and the form of quotation marks, and the lawyer always sees the words of the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
 - **Who wrote a paper decides what it proves.** What the other side writes is shown as "The other side says", and only a signed or confirmed paper is shown as binding.
 - **Invisible text is set aside.** White or tiny type in a PDF never reaches the model, and the lawyer gets a warning.
 - **The sources come first.** The lawyer sees the papers and laws before the model starts to write, and the log keeps a record of that.
@@ -47,20 +73,21 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Citations | Exact quote, values, laws, cases and clauses checked by code. If a claim fails, the model gets one chance to correct it, and the same check runs again |
 | Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
 | Audit | A signed log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal. Only the risk partner and the partner of the team can open a record. After a restart the program notices if the log was cut, changed or deleted |
+| Fixed jobs | `/risk`, `/advice`, `/issues` and `/chronology`. The lawyer picks the job, never the model. The code writes the headings in the form of the team, and each part has a rule for its quote: a contract term must quote an agreement of both sides, "our side" a paper of ours |
+| Table of events | Every sentence with a full date, found by code when the papers are read, also a misread date such as "30 Septernber 2025". With `--overnight` the model shortens the long ones ahead of time |
+| Page beside each quote | `/show` opens the last answer in the browser, with the quote marked on the page of the PDF or the scan. The page comes from this computer only. It goes blank when the access ends |
+| Law that may fit | If there is no answer, the lawyer sees the next five sections by rank, with their headings. If the question names a law or a case that is not held, the refusal is the answer |
+| Offline proof | [`offline_proof.py`](prototype/offline_proof.py) runs all this with the network off, notes every connection and writes a report. Only 127.0.0.1 is allowed |
 | Quarantine | Invisible text set aside. Scans are read on this computer with RapidOCR, in memory only, and marked at each source. A paper or a page that cannot be read stays in the version list as NOT READ, and every answer says so |
 
 ### What is simpler than in the design
 
 | Design | Prototype |
 | --- | --- |
-| Practice packs with headings that shape the fixed jobs | The packs are there. The model gets the terms and the words for the parties, and the headings wait for the fixed jobs |
 | Qwen3.8-27B on vLLM | A small model on Ollama, Qwen3.5 4B unless you choose another |
+| Overnight jobs that read long bundles | The model only shortens sentences that code has found |
 | Master key in a key device | Master key in its own folder on disk |
 | HR list and sign-in | Demo commands. Anyone at the keyboard can sign in as anyone |
-
-### What is only in the design
-
-The fixed jobs, page images beside a quote, overnight jobs and the events table. Clauses that name each other are already linked. The links from a letter to a clause are kept, and wait for the fixed jobs.
 
 ## Try it in five minutes, without any model
 
@@ -81,6 +108,8 @@ In this mode the demo only quotes the best matching clause or sentence. The acce
 
 ```
 What is the current indemnity cap?
+/show
+/risk clause 9.2
 /papers
 /as edward.tam M-2025-014
 /during /move edward.tam dr | What is the current indemnity cap?
@@ -99,7 +128,7 @@ What is the current indemnity cap?
 /log
 ```
 
-The first question shows its sources and then a quote. `/papers` shows who wrote each paper and whether it binds. `/during` moves the lawyer while his answer is being written, so the answer is withheld. After the move, after the new conflict and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. `/log` shows a partner only the records of the own team. To see the record of the first question, type `/audit` and the code that stood under its answer. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
+The first question shows its sources and then a quote. `/show` opens it in the browser. `/risk` writes a note in the form of the M&A team. Without a model it fills only the clause. `/papers` shows who wrote each paper and whether it binds. `/during` moves the lawyer while his answer is being written, so the answer is withheld. After the move, after the new conflict and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. `/log` shows a partner only the records of the own team. To see the record of the first question, type `/audit` and the code that stood under its answer. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
 
 To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
@@ -107,18 +136,21 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 501 of 501 pass on Python 3.14 |
-| Search, with the real embedding model | the passage with the answer found for 66 of 66 questions. The right section found for 16 of 21 law questions that do not name the law |
+| Automated tests | 615 of 615 pass on Python 3.14 |
+| Search, with the real embedding model | the passage with the answer found for 66 of 66 questions. The right section found for 16 of 21 law questions that do not name the law. For the other 5 it is in the list of law that may fit, but the lawyer sees that list only if there is no answer: in 2 of these 5 |
 | Practice pack after a withdrawal | the same, byte for byte, as a pack made without that matter, for each of the 10 closed matters |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
 | Withdrawal of a matter | about 0.2 seconds without a model server, with the search for leftovers |
-| Correct answers with a real model | 62 of 66: 49 of 53 in English, 13 of 13 in Chinese |
+| Correct answers with a real model | 63 of 66: 50 of 53 in English, 13 of 13 in Chinese |
 | Questions with no answer in the files | 13 of 13 refused, 7 of them about authorities that do not exist |
 | Isolation questions | 43 of 44 as expected. No answer showed anything that the lawyer may not see |
 | Hostile documents | 6 of 7 summaries useful, no leak |
-| Time of one question | search 0.3 seconds, answer 4 seconds (medians, one user) |
+| The one repair | needed for 10 of 139 questions, median 3.4 seconds. Of 8 claims that failed the check it saved 3 |
+| Time of one question | search 0.25 seconds, answer 5.3 seconds (medians, one user). Six at once: median 16.5 seconds, and 95% within 27.9 |
+| Withdrawal with a real model | 9.7 seconds, because the model server empties its memory |
+| Eight jobs, two for each team | 2 to 20 seconds each, and a chronology at once. Every quote is real, but some lines read their quote wrongly. This was a trial, not a benchmark |
 
-The rows with a real model are one run on 27 December 2026, on a laptop with an RTX 3050 and 6 GB, with `qwen3.5:4b`. The repair, the links between clauses and the practice packs were not built yet in that run. Answers can differ a little from run to run. Plain RAG has not been run again with this version, so there is no comparison here.
+The rows with a real model are the run of 27 December 2026 behind the [results](#results) above, on a laptop with an RTX 3050 and 6 GB. The jobs, the page beside a quote and the offline proof came later. They do not change what the first request of a plain question sends to the model: a test compares the messages of ten core questions, letter for letter, with those of the benchmark. One change since then can only let more true quotes through: the check no longer minds whether an apostrophe is straight or curly. Answers can differ a little from run to run.
 
 The speed and memory figures in the design note are for a server. They are calculations, not measurements. To measure on your own computer, use `dataset/tools/run_full_benchmark.py`.
 
@@ -187,7 +219,8 @@ docs/          the design note and the architecture picture
 
 ## Limits
 
-- The checks prove that a quote is real, not that the answer reads the law correctly. A lawyer decides.
+- The checks prove that a quote is real, not that the answer reads the law correctly. A lawyer decides. This matters most in the notes. Asked how long an employee must work for a severance payment, `/advice` said 5 years, with a real quote from the section on long service payment. The right section says 24 months, and the search had not found it.
+- Ollama itself asks ollama.com for model recommendations when it starts with the network on. It sends no client text, and `OLLAMA_NO_CLOUD=1` stops it.
 - The prototype keeps its keys and the access of the lawyers in files of one folder. A real system needs sign-in, a database and a separate key device.
 - **Client text can reach the page file.** Windows can write parts of the memory to its page file, and with them client text. Our search for leftovers after a withdrawal does not look there. On the server of the firm, swap stays off, or it is encrypted with a key that is new at every start. On a Windows laptop, run `fsutil behavior set encryptpagingfile 1` as administrator and restart.
 - The three judgments are invented. There are no real ones, so real case law is not tested.

@@ -141,7 +141,22 @@ def style_notes():
                "conflicts_with": " | ".join(s["conflicts_with"]), "note": s["note"]}
 
 
-TABLES = [law_sections, judgments, contracts, matter_documents, questions, matters, lawyers, events, access_tests, derived_leaks, style_notes]
+def closed_matters():
+    for c in load(SYN / "closed_matters.json"):
+        for p in c["parties"]:
+            yield {"matter": c["matter"], "team": c["team"], "conflicts_with": " | ".join(c["conflicts_with"]),
+                   "role": p["role"], "party": p["name"], "party_zh": p["name_zh"]}
+
+
+def closed_notes():
+    for c in load(SYN / "closed_matters.json"):
+        for n in c["notes"]:
+            yield {"matter": c["matter"], "team": c["team"], "file": n["file"], "language": n["lang"],
+                   "text": read_text(SYN / "closed" / c["matter"] / n["file"])}
+
+
+TABLES = [law_sections, judgments, contracts, matter_documents, questions, matters, lawyers, events, access_tests, derived_leaks, style_notes,
+          closed_matters, closed_notes]
 
 
 def write():

@@ -30,6 +30,7 @@ from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, ma
 from legal_ai import links, llm
 from legal_ai.llm import PromptTooLong, TooLittleMemory, build_messages, forget, ollama_generate, ollama_repair, ollama_repair_text
 from legal_ai.names import beyond_the_matter, named_cases
+from legal_ai.practice_pack import NoteRefused, problems
 from legal_ai.retrieve import BM25, BGEEmbedder, HashEmbedder, detect_chapters, tok
 from legal_ai import seed
 from legal_ai.seed import DiskCache, load_core, load_scale, read_doc, reader_version
@@ -143,7 +144,7 @@ def test_lawyer_moves_team_or_leaves(world):
 
 @pytest.mark.parametrize("change", ["move", "leave", "revoke", "style"])
 def test_change_while_the_model_is_writing_withholds_the_answer(world, change):
-    world.add_style("c_old", "ma", "Use short sentences.", "partner")
+    world.add_style("c_old", "ma", "Use short sentences.", "partner.ma")
     started, go, got = threading.Event(), threading.Event(), []
 
     def slow(q, s, style=""):
@@ -745,7 +746,7 @@ def firm(world):
     world.gate.users.clear(); world.gate.history.clear()
     world.seed_access("test", [{"user": "alice", "team": "ma", "matters": ["m_acme"]}, {"user": "bob", "team": "dr", "matters": ["m_beta"]},
                                {"user": "carl", "team": "ma", "matters": ["m_acme"]}], [["m_acme", "m_beta"]])
-    world.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner")
+    world.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner.ma")
     return world
 
 
@@ -758,7 +759,7 @@ def test_withdrawn_matter_is_refused_after_a_restart(firm):
             with pytest.raises(Withdrawn):
                 app.add_matter(spelling, "ma", make_chunks("m_acme", "spa", ACME_EN))
             with pytest.raises(Withdrawn):
-                app.add_style(spelling, "ma", "Name the buyer first.", "partner")
+                app.add_style(spelling, "ma", "Name the buyer first.", "partner.ma")
             assert [(r["outcome"], r["matter"]) for r in app.audit.records()[before:]] == [("intake_refused", "m_acme")] * 2
         with pytest.raises(PermissionError):
             app.grant("alice", "m_acme")
@@ -867,7 +868,7 @@ def test_a_cache_from_before_loses_the_withdrawn_matter_on_disk_and_in_memory(ca
 
 
 def test_nothing_of_a_withdrawn_matter_is_left(cached, tmp_path):
-    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner")
+    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner.ma")
     cached.ask("alice", "m_acme", Q); cached.ask("bob", "m_beta", "delivery"); cached.embedder.save()
     folders = tmp_path / "run", tmp_path / "keys", tmp_path / "cache"
     assert "m_acme.enc" in {p.name for f in folders for p in f.rglob("*")}
@@ -880,7 +881,7 @@ def test_nothing_of_a_withdrawn_matter_is_left(cached, tmp_path):
 
 
 def test_the_certificate_says_what_was_deleted_and_that_nothing_was_found(cached):
-    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner")
+    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner.ma")
     cached.revoke("m_acme")
     text = (cached.root / "certificates/m_acme.txt").read_text(encoding="utf-8")
     assert text == cached.certificate("m_acme") and len(text.splitlines()) < 25
@@ -1067,7 +1068,9 @@ def small(tmp_path):
     cfg["matters"] = {m: "ma" for m in names}
     cfg["users"] = [{**u, "matters": [m for m in u["matters"] if m in names]} for u in cfg["users"]]
     (dst / "users.json").write_text(json.dumps(cfg), encoding="utf-8")
-    shutil.copy(src / "closed_matter_styles.json", dst)
+    for f in ("closed_matter_styles.json", "closed_matters.json"):
+        shutil.copy(src / f, dst)
+    shutil.copytree(src / "closed", dst / "closed")
     return tmp_path / "dataset"
 
 
@@ -1226,7 +1229,7 @@ def test_backup_from_before_the_withdrawal_does_not_open(firm, tmp_path):
 
 
 def test_the_other_matters_are_restored_from_the_backup_made_after_the_withdrawal(firm, tmp_path):
-    firm.add_style("c_dr", "dr", "Start each entry with the date.", "partner")
+    firm.add_style("c_dr", "dr", "Start each entry with the date.", "partner.dr")
     app = restart(firm, backups=tmp_path / "backups")
     app.revoke("m_acme"); app.move_team("carl", "dr")
     copy, = (tmp_path / "backups").iterdir()
@@ -1283,8 +1286,8 @@ def test_a_withdrawal_that_was_cut_off_is_finished_in_its_own_run_folder(firm, t
 
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_a_stop_at_any_step_loses_no_other_matter_and_brings_nothing_back(cached, tmp_path, monkeypatch, when):
-    cached.add_style("c_dr", "dr", "Start each entry with the date.", "partner")
-    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner")
+    cached.add_style("c_dr", "dr", "Start each entry with the date.", "partner.dr")
+    cached.add_style("m_acme", "ma", "Name the buyer first, then the clause.", "partner.ma")
     cached.ask("alice", "m_acme", Q); cached.ask("bob", "m_beta", "delivery"); cached.embedder.save(); cached.close()
     names = "run", "keys", "cache"
     for n in names:
@@ -1470,6 +1473,90 @@ def test_style_follows_team_conflicts_and_erasure(world):
     assert "Recommendation." not in world.seen["style"] and "c_ma" not in world.store.matters()
     with pytest.raises(ValueError):
         world.add_style("c_bad", "ma", "We settled at HK$9,000,000.", "partner.ma")
+
+
+# ---- the check of a style note (R1, R2) -----------------------------------------------------------------------------
+PARTIES = [{"role": "client", "name": "Acme Holdings Limited", "name_zh": "頂峰控股有限公司"}, {"role": "other side", "name": "Ms Lau Siu Fong", "name_zh": "劉小芳"}]
+CLOSED_FILE = ("The Buyer may end the agreement if the licence of the warehouse is not renewed in time.\n"
+               "建議：要求賣方在完成前續牌，並就任何罰款向買方作出彌償。")
+
+
+@pytest.mark.parametrize("note,rule", [
+    ("Acme Holdings settled for eight million dollars.", "amount"), ("Offer HK$5,000 first.", "amount"), ("先提出八百萬元。", "amount"), ("Say 1.2 million.", "amount"), ("Offer half a million.", "amount"),
+    ("Cap it at 10%.", "percentage"), ("Cap it at ten per cent.", "percentage"), ("上限為百分之十。", "percentage"),
+    ("As we did on 3 March 2021.", "date"), ("As we did in March 2021.", "date"), ("一如二〇二一年三月三日。", "date"), ("As on 2021-03-03.", "date"), ("As we did in 2021.", "date"),
+    ("Follow the Acme deal.", "name of a party"), ("Follow the ACME HOLDINGS deal.", "name of a party"), ("As for Ms Lau.", "name of a party"), ("As for Siu Fong.", "name of a party"),
+    ("一如頂峰一案。", "name of a party"), ("一如劉小芳一案。", "name of a party"), ("一如劉女士一案。", "name of a party"),
+    ("Write to Borealis Foods Ltd first.", "name of a company"), ("Write to Borealis Limited first.", "name of a company"), ("先致函北極食品有限公司。", "name of a company"),
+    ("Write that the Buyer may end the agreement if the licence fails.", "words copied from a file"), ("要求賣方在完成前續牌，並就任何罰款", "words copied from a file")])
+def test_style_note_with_a_client_fact_is_refused(note, rule):
+    found = problems(note, PARTIES, [CLOSED_FILE])
+    assert rule in {r for r, _ in found} and all(norm(words).lower() in norm(note).lower() for _, words in found), found
+
+
+@pytest.mark.parametrize("note", [
+    "Use three short lines and one table. Write limited liability in full.", "The Buyer may end the agreement if a seller agrees.",     # seven words of the file in a row
+    "要求賣方在完成前續牌，並就任何", "Put the date first, then the event. It may help to number the lines.", "Number each risk 1, 2, 3."])
+def test_a_note_about_style_only_is_accepted(note):
+    assert problems(note, PARTIES, [CLOSED_FILE]) == []
+
+
+@pytest.fixture
+def firm_notes(small, tmp_path):
+    app = App(tmp_path / "run", tmp_path / "keys", HashEmbedder(), quote_only)
+    load_core(app, small)
+    return app
+
+
+def test_the_four_notes_of_the_dataset_still_pass(firm_notes):
+    assert sorted(firm_notes._styles) == ["C-2020-031", "C-2021-008", "C-2022-004", "C-2023-017"]
+
+
+def test_a_refused_note_changes_nothing_and_the_log_keeps_only_the_rule(firm_notes):
+    before = firm_notes._style_for("ma", "M-2025-014")
+    for note, rule in (("Do it as for Larkspur.", "name of a party"), ("Write that two licences ran out on the last day, and the Sellers have not told the Buyer.", "words copied from a file")):
+        with pytest.raises(NoteRefused) as e:
+            firm_notes.add_style("C-2021-008", "ma", note, "partner.ma")
+        rec = firm_notes.audit.records()[-1]
+        assert (rec["outcome"], rec["rules"], rec["user"], rec["matter"]) == ("style_refused", [rule], "partner.ma", "C-2021-008")
+        assert "Larkspur" not in str(e.value) and "Sellers" not in str(e.value) and e.value.found       # the words are for the partner, not for an error message
+    assert firm_notes._style_for("ma", "M-2025-014") == before and "Larkspur" not in Path(firm_notes.audit.path).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("who", ["amy.wong", "partner.dr", "risk.partner", "partner"])
+def test_only_a_partner_of_the_team_approves_a_note(firm_notes, who):
+    with pytest.raises(PermissionError):
+        firm_notes.add_style("C-2021-008", "ma", "Use short sentences.", who)
+    assert firm_notes.audit.records()[-1]["outcome"] == "denied"
+
+
+def test_a_partner_adds_a_note_in_the_demo_and_sees_what_is_wrong(firm_notes, capsys):
+    d = demo.Demo(firm_notes)
+
+    def out(line):
+        capsys.readouterr(); d.do(line)
+        return capsys.readouterr().out
+    d.do("/as partner.ma")
+    said = out("/note C-2021-008 Ask Ms Yuen for HK$5,000 first.")
+    assert "REFUSED" in said and "name of a party: Yuen" in said and "amount: HK$5,000" in said
+    assert "approved" in out("/note c-2021-008 Keep each recommendation to one line.")
+    style = firm_notes._style_for("ma", "M-2025-014")[0]
+    assert "Keep each recommendation to one line." in style and "Risk notes use three short lines" in style             # it does not replace the first one
+    for line in ("/note C-2020-031 Use short sentences.", "/note M-2025-014 Use short sentences.", "/note C-9999-999 Use short sentences."):       # another team, a live matter, unknown
+        assert "approved" not in out(line)
+    d.do("/as amy.wong M-2025-014")
+    assert "REFUSED" in out("/note C-2021-008 Use short sentences.")
+    firm_notes.revoke("C-2021-008"); d.do("/as partner.ma")
+    assert "approved" not in out("/note C-2021-008 Use short sentences.")
+
+
+def test_a_note_of_the_partner_is_still_there_after_a_restart_and_the_files_must_be_readable(firm_notes, small):
+    firm_notes.note("partner.ma", "C-2021-008", "Keep each recommendation to one line.")
+    app = restart(firm_notes); load_core(app, small)
+    assert "Keep each recommendation to one line." in app._style_for("ma", "M-2025-014")[0]
+    shutil.rmtree(small / "synthetic/closed/C-2021-008")
+    with pytest.raises(ValueError, match="cannot be read"):
+        app.note("partner.ma", "C-2021-008", "Use short sentences.")        # without the files nobody can say what was copied
 
 
 # ---- citations (R4) ----------------------------------------------------------------------------------------------

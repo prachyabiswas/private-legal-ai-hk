@@ -1,0 +1,203 @@
+﻿matter,team,file,language,text
+C-2021-008,ma,risk_note_en.txt,en,"RISK NOTE
+Internal. Dated 12 March 2021. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Larkspur Dairy buys the shares of Tin Shui Cold Stores for HK$61,400,000.
+
+Clause: 7.3 gives a warranty (保證) that every cold room holds a valid licence.
+Risk: two licences ran out on 28 February 2021, and the Sellers have not told the Buyer.
+Recommendation: ask for an indemnity (彌償) of HK$1,900,000 before completion (完成).
+
+Clause: 12.1 lets the Buyer walk away after a material adverse change (重大不利變動).
+Risk: the wording leaves out the loss of a main customer, so the Buyer would still have to pay.
+Recommendation: add the loss of any customer above ten per cent of sales. Ms Yuen signs for the Sellers and should see the new wording first.
+"
+C-2021-008,ma,risk_note_zh.txt,zh,"風險備註
+內部文件。日期：2021年3月19日。虛構文件，僅供軟件測試。
+雲雀乳業收購天穗冷倉的全部股份。
+
+條款：第7.3條，賣方保證每個冷庫均持有有效牌照。
+風險：其中兩個牌照已經過期，賣方尚未向買方說明，續牌費用估計為港幣1,900,000元。
+建議：要求賣方在完成前續牌，並就任何罰款向買方作出彌償。
+
+條款：第9.4條，賣方的責任上限為港幣6,000,000元。
+風險：上限同時適用於稅務申索，買方可能無法全數討回損失。
+建議：把稅務申索從上限中剔除，並將申索期延長至三年。請阮嘉慧女士代表賣方書面確認，然後才簽署協議。
+"
+C-2023-017,ma,risk_note_en.txt,en,"RISK NOTE
+Internal. Dated 9 May 2023. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Quillon Pantry buys Saffron Quay Foods. The price is HK$27,300,000.
+
+Clause: 9.2 caps every claim for breach at HK$2,730,000, and the claim period is one year.
+Risk: a recall of one product line would cost the Buyer more than the cap.
+Recommendation: take product recalls out of the cap and add an indemnity (彌償) from the Sellers.
+
+Clause: 11.5 lets the Buyer end the deal after a material adverse change (重大不利變動).
+Risk: the Sellers decide alone whether such a change has happened.
+Recommendation: let an independent accountant decide within ten days. Mr Mok should answer for the Sellers before completion (完成), and our team sends him the draft.
+"
+C-2023-017,ma,advice_note_en.txt,en,"ADVICE NOTE
+Internal. Dated 16 May 2023. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+
+Issue: can the Buyer still claim for the kitchen lease if Saffron Quay named the dispute with its landlord in the disclosure letter (披露函)?
+Short answer: probably not. A warranty (保證) does not cover what was fairly disclosed, and page two names the lease and the unpaid rent of HK$418,000.
+Clauses: 8.1 sets out the warranty, 8.6 limits it to matters that were not disclosed, and 9.2 caps the claim.
+Next step: ask the Sellers to pay the rent before completion (完成), or to give the Buyer an indemnity (彌償) for it. Quillon Pantry must choose by 30 May 2023, because the bank needs the final papers on that day.
+"
+C-2022-015,ma,advice_note_en.txt,en,"ADVICE NOTE
+Internal. Dated 4 October 2022. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+
+Issue: who bears the loss of Penrose Learning between the locked box (鎖箱機制) date and completion (完成)?
+Short answer: the Buyer. The price of HK$15,850,000 is fixed on the accounts of 30 June 2022, and later losses do not change it.
+Clauses: 3.2 fixes the price, 3.4 forbids payments out of the company, and 6.7 holds the only warranty (保證) about its trade since then.
+Next step: ask the Sellers for an indemnity (彌償) for any payment to Mr Szeto after the accounts date, and check the disclosure letter (披露函) for loans to directors. Brightmoor Tutors wants to sign on 21 October 2022.
+"
+C-2022-015,ma,risk_note_zh.txt,zh,"風險備註
+內部文件。日期：2022年10月11日。虛構文件，僅供軟件測試。
+明澤補習社收購彭羅斯教育集團旗下三間教學中心。
+
+條款：第3.4條，賣方不得在帳目日期後從公司提取款項。
+風險：帳簿顯示司徒偉倫先生於八月收取了港幣230,000元，買方未獲通知。
+建議：要求賣方在完成前退還款項，否則從價款中扣除。
+
+條款：第6.7條，賣方就公司的日常營運作出保證。
+風險：保證沒有涵蓋學校註冊，如註冊被撤銷，買方便不能繼續營業。
+建議：加入有關註冊的保證，並訂明賣方須就停業損失向買方作出彌償，金額不少於港幣3,150,000元。
+"
+C-2020-031,dr,chronology_en.txt,en,"CHRONOLOGY
+Internal. Dated 7 September 2020. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Fairlead Marine is the claimant (申索人) and Osprey Bunkering is the respondent (答辯人).
+
+Date: 2020-01-14
+Document: fuel order, page 1
+Event: the Claimant orders 300 tonnes of fuel for HK$1,310,000.
+
+Date: 2020-01-22
+Document: engine log, page 6
+Event: the main engine stops. Captain Rao writes that there is water in the fuel.
+
+Date: 2020-02-03
+Document: points of claim, paragraph 9
+Event: pleaded. The Claimant says that the Respondent mixed the fuel on board its barge.
+
+Date: 2020-03-17
+Document: letter from the Respondent
+Event: the Respondent denies the claim and says that the limitation period (時效期限) of one year in its terms applies.
+"
+C-2020-031,dr,advice_note_en.txt,en,"ADVICE NOTE
+Internal. Dated 21 September 2020. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+
+Issue: do the printed terms of Osprey Bunkering cut the limitation period (時效期限) down to one year?
+Short answer: they may, but the point is open. The Claimant received the terms only after the fuel was on board.
+Authorities: section 3 of Cap. 71 on what is reasonable, and section 16 of Cap. 26 on quality. No case has been checked yet.
+Next step: the Claimant should start the arbitration before 2021-01-13, so that the point never matters. Ask Captain Rao for the engine log and the fuel samples. The repair cost HK$476,000, and Fairlead Marine must send us the invoices.
+"
+C-2022-004,dr,chronology_en.txt,en,"CHRONOLOGY
+Internal. Dated 11 April 2022. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Hing Lok Fit-out is the claimant (申索人) and Wicklow Tiles is the respondent (答辯人).
+
+Date: 2021-06-08
+Document: order form, page 2
+Event: the Claimant orders 4,200 floor tiles for HK$733,000.
+
+Date: 2021-07-26
+Document: delivery note
+Event: Mr Tse signs for the tiles and writes that forty boxes are wet.
+
+Date: 2021-09-30
+Document: statement of claim, paragraph 12
+Event: pleaded. The Claimant says that one tile in five broke within a month.
+
+Date: 2022-02-15
+Document: witness statement (證人陳述書) of Mr Tse, paragraph 4
+Event: he says that the Claimant stored the tiles in the rain. The limitation period (時效期限) is not in dispute.
+"
+C-2022-004,dr,advice_note_zh.txt,zh,"意見備註
+內部文件。日期：2022年4月25日。虛構文件，僅供軟件測試。
+
+爭議點：威洛瓷磚作為答辯人，應否就破裂的瓷磚負上全部責任？
+簡短答覆：不應。送貨時只有四十箱受潮，其餘的損壞很可能源於申索人把貨物存放在露天地方。
+依據：《貨品售賣條例》（第26章）第16條，以及謝柏豪先生的證人陳述書第4段。尚未核對任何案例。
+下一步：委聘專家檢驗餘下的瓷磚，費用約為港幣58,000元。如專家支持答辯人的說法，便向慶樂裝修提出和解，金額不超過港幣150,000元，並於2022年5月31日前回覆申索人的律師。
+"
+C-2023-026,dr,advice_note_en.txt,en,"ADVICE NOTE
+Internal. Dated 13 November 2023. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+
+Issue: can Dovetail Joinery, the claimant (申索人), get a freezing order (資產凍結令) against Cobalt Court Hotels, the respondent (答辯人)?
+Short answer: only with better evidence. An unpaid bill of HK$5,620,000 does not show that the Respondent is hiding its money.
+Authorities: none in our library covers this point. The research must be done before any advice goes out.
+Next step: take a witness statement (證人陳述書) from the bookkeeper about the transfer of 2023-10-19, when Mrs Carvalho moved HK$2,040,000 to another company. Until then the Claimant sends a demand letter, and nobody tells the Respondent about the plan.
+"
+C-2023-026,dr,advice_note_zh.txt,zh,"意見備註
+內部文件。日期：2023年11月20日。虛構文件，僅供軟件測試。
+
+爭議點：榫卯木業作為申索人，可否在審訊前取得鈷藍閣酒店的部分欠款？
+簡短答覆：機會較大。答辯人在電郵中承認欠款港幣3,275,000元，只就餘額提出爭議。
+依據：賈華露女士於2023年9月4日發出的電郵，以及工程合約的付款條款。尚未核對任何案例。
+下一步：先向答辯人發出最後通知，給予十四日付款。如答辯人仍不付款，申索人便就已承認的款項申請判決，其餘部分留待審訊處理。請同事整理發票及送貨紀錄，並由合夥人審閱申請文件。
+"
+C-2021-019,emp,risk_note_en.txt,en,"RISK NOTE
+Internal. Dated 2 August 2021. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Marigold Nursing Homes closes one home and ends the contract of Mr Kwan.
+
+Facts: the Employee worked for 6 years at HK$23,700 a month. The home closed on 31 July 2021.
+Statutory entitlement: a severance payment (遣散費) under Cap. 57, because the post no longer exists.
+Contract term: clause 5 asks for two months' notice, or wages in lieu of notice (代通知金).
+Advice: the Employer should pay both sums within seven days. If it offers another post in writing, the severance payment (遣散費) may fall away, but only if the Employee refuses without a good reason. The Employer should not mention the complaint about night shifts in the letter.
+"
+C-2021-019,emp,advice_note_zh.txt,zh,"意見備註
+內部文件。日期：2021年8月16日。虛構文件，僅供軟件測試。
+
+事實：關志恆先生在金盞護老院工作六年，月薪港幣23,700元。僱主於七月底關閉該院舍。
+法定權利：僱員因裁員被解僱，可根據《僱傭條例》（第57章）取得遣散費。
+合約條款：第5條訂明兩個月通知期，僱主亦可支付代通知金。
+意見：僱主應在七日內付清港幣47,400元的代通知金，並另行計算遣散費。若僱主打算安排其他職位，必須以書面提出，並給予僱員足夠時間考慮。信件不應提及僱員早前就夜班作出的投訴，以免被指因投訴而解僱。
+"
+C-2023-040,emp,risk_note_en.txt,en,"RISK NOTE
+Internal. Dated 18 January 2023. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Ms Poon leaves Tamarind Kitchens for a restaurant across the street.
+
+Facts: the Employee resigned on 6 January 2023. She earns HK$52,300 a month and knows the new menu.
+Statutory entitlement: wages up to the last day and pay for untaken holidays. No severance payment (遣散費) is due, because she resigned.
+Contract term: clause 9 allows garden leave (花園假期) for the whole notice period of three months.
+Advice: the Employer should keep the Employee at home and go on paying her. Wages in lieu of notice (代通知金) would set her free at once. The Employer must take back her keys and close her access to the recipes today.
+"
+C-2023-040,emp,advice_note_zh.txt,zh,"意見備註
+內部文件。日期：2023年1月27日。虛構文件，僅供軟件測試。
+
+事實：潘詠詩女士於一月辭去羅望子餐飲的總廚職位，並準備加入對街的餐廳。
+法定權利：僱員有權收取截至最後一日的工資及未放年假的薪酬，合計約港幣71,850元。因屬自願辭職，僱主無須支付遣散費。
+合約條款：第9條容許僱主在三個月通知期內要求僱員留在家中。第11條禁止僱員使用食譜。
+意見：僱主應繼續支付工資，不宜改以代通知金即時終止合約，否則僱員可以立即受僱於對手。僱主亦應以書面提醒僱員交還鎖匙及所有食譜的副本。
+"
+C-2020-012,ip,advice_note_en.txt,en,"ADVICE NOTE
+Internal. Dated 24 June 2020. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+
+Right: Zephyr Umbrella Works, the Applicant, wants to register a trade mark (商標) with a red handle for umbrellas in Class 18.
+Status: published on 29 May 2020. Rainhart Trading, the Opponent, has written that it sells umbrellas with a similar handle.
+Deadline: a notice of opposition (異議通知) is due within three months of publication. The Applicant must then answer in time, or its application counts as withdrawn.
+Action: collect sales figures and photographs from the Applicant for the last five years. The file so far holds invoices for HK$894,000 only. Offer the Opponent a talk before it files anything.
+"
+C-2020-012,ip,risk_note_zh.txt,zh,"風險備註
+內部文件。日期：2020年7月8日。虛構文件，僅供軟件測試。
+
+權利：西嵐傘業申請把紅色傘柄註冊為第18類商標，申請人自2015年起使用該標誌。
+狀況：申請已經公布。雨心貿易作為反對人，聲稱其產品早已使用相似的傘柄。
+期限：反對人可在公布後三個月內提交異議通知。申請人收到通知後，必須依時提交反陳述，否則申請會被視為撤回。
+行動：整理申請人過去五年的銷售紀錄，當中廣告開支為港幣162,000元。同時查核反對人最早的銷售日期，並在提交任何文件之前與反對人商討，看看雙方能否各自使用不同的顏色。
+"
+C-2022-038,ip,advice_note_en.txt,en,"ADVICE NOTE
+Internal. Dated 15 December 2022. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+
+Right: Papaver Cosmetics, the Applicant, filed a trade mark (商標) with a poppy for skin care in Class 3.
+Status: Linden Vale Beauty, the Opponent, has filed a notice of opposition (異議通知). It relies on its own flower mark.
+Deadline: the counter-statement of the Applicant is due on 9 February 2023. A late answer ends the application.
+Action: offer the Opponent a coexistence agreement (共存協議). The Applicant would keep the poppy for creams and leave soap to the Opponent. The client may spend up to HK$1.2 million on the whole dispute, and it wants no hearing. Search the register again first, because two other flower marks were filed this year.
+"
+C-2022-038,ip,risk_note_zh.txt,zh,"風險備註
+內部文件。日期：2022年12月22日。虛構文件，僅供軟件測試。
+
+權利：罌紅化妝品就護膚品申請註冊第3類商標，標誌為一朵罌粟花。
+狀況：椴谷美容已提交異議通知。反對人認為兩個花朵標誌容易令顧客混淆。
+期限：申請人須於2023年2月9日或之前提交反陳述。逾期答覆，申請便會終止。
+行動：先由申請人提供包裝樣本及市場調查，調查費用約為港幣88,600元。然後向反對人建議各自限定產品範圍，申請人保留面霜，反對人保留肥皂。如反對人在一月底前沒有回覆，便照常擬備反陳述，不要再等候。
+"

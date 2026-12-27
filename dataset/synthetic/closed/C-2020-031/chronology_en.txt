@@ -1,0 +1,19 @@
+CHRONOLOGY
+Internal. Dated 7 September 2020. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Fairlead Marine is the claimant (申索人) and Osprey Bunkering is the respondent (答辯人).
+
+Date: 2020-01-14
+Document: fuel order, page 1
+Event: the Claimant orders 300 tonnes of fuel for HK$1,310,000.
+
+Date: 2020-01-22
+Document: engine log, page 6
+Event: the main engine stops. Captain Rao writes that there is water in the fuel.
+
+Date: 2020-02-03
+Document: points of claim, paragraph 9
+Event: pleaded. The Claimant says that the Respondent mixed the fuel on board its barge.
+
+Date: 2020-03-17
+Document: letter from the Respondent
+Event: the Respondent denies the claim and says that the limitation period (時效期限) of one year in its terms applies.

@@ -1,0 +1,7 @@
+ADVICE NOTE
+Internal. Dated 16 May 2023. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+
+Issue: can the Buyer still claim for the kitchen lease if Saffron Quay named the dispute with its landlord in the disclosure letter (披露函)?
+Short answer: probably not. A warranty (保證) does not cover what was fairly disclosed, and page two names the lease and the unpaid rent of HK$418,000.
+Clauses: 8.1 sets out the warranty, 8.6 limits it to matters that were not disclosed, and 9.2 caps the claim.
+Next step: ask the Sellers to pay the rent before completion (完成), or to give the Buyer an indemnity (彌償) for it. Quillon Pantry must choose by 30 May 2023, because the bank needs the final papers on that day.

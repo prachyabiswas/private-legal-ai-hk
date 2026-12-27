@@ -135,6 +135,8 @@ The speed and memory figures in the design note are for a server. They are calcu
 | `access_tests.csv` | 5 | a request to open a matter, and whether it must be refused |
 | `derived_leaks.csv` | 26 | a secret figure, or a total or average that only someone with access to several matters could know |
 | `style_notes.csv` | 4 | a house-style note from a closed matter |
+| `closed_matters.csv` | 26 | a party of one of 10 closed matters |
+| `closed_notes.csv` | 20 | an internal note of a closed matter |
 
 ```python
 import pandas as pd
@@ -155,7 +157,7 @@ Use Python or a database for `contracts.csv`. Excel cuts a cell at 32,767 charac
 | Hong Kong law | **Real.** Caps. 26, 32, 57, 71, 609, 622 and 623, from the government's bulk files on DATA.GOV.HK. The text was compared with those files on 23 December 2026 and matches in full |
 | Contracts | **Real.** 510 US contracts in English, from the CUAD dataset |
 | Judgments | **Invented.** Three cases, marked as synthetic on every page and in every citation. Their numbers start at 90,000, far above any number that the courts use |
-| Matters, lawyers, questions, events, style notes | **Fictional.** Written for this project. Every name, amount and case number is invented |
+| Matters, open and closed, lawyers, questions, events, style notes | **Fictional.** Written for this project. Every name, amount and case number is invented |
 
 The fictional documents include traps on purpose: instructions to the AI in plain text, in hidden white text and split up by invisible characters, files with a false date, noisy and tilted scans, a law that does not exist, and old drafts that a newer document has replaced.
 

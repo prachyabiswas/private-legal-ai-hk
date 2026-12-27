@@ -1,0 +1,8 @@
+RISK NOTE
+Internal. Dated 2 August 2021. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Marigold Nursing Homes closes one home and ends the contract of Mr Kwan.
+
+Facts: the Employee worked for 6 years at HK$23,700 a month. The home closed on 31 July 2021.
+Statutory entitlement: a severance payment (遣散費) under Cap. 57, because the post no longer exists.
+Contract term: clause 5 asks for two months' notice, or wages in lieu of notice (代通知金).
+Advice: the Employer should pay both sums within seven days. If it offers another post in writing, the severance payment (遣散費) may fall away, but only if the Employee refuses without a good reason. The Employer should not mention the complaint about night shifts in the letter.

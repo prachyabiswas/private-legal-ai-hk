@@ -178,6 +178,17 @@ def _made_from(app, rows, files):
     return hashlib.sha256(json.dumps(what, ensure_ascii=False).encode()).hexdigest()
 
 
+def closed_reader(syn):
+    """The closed matters of the dataset stand for the files of the firm. They are read when they are needed and never kept."""
+    file = syn / "closed_matters.json"
+    listed = {c["matter"]: c for c in json.loads(file.read_text(encoding="utf-8"))} if file.exists() else {}
+
+    def read(matter):
+        c = listed[matter]
+        return c["parties"], [read_doc(syn / "closed" / matter / n["file"]).text for n in c["notes"]]
+    return listed, read
+
+
 def load_core(app, dataset, say=lambda *_: None):
     """Law, judgments, the synthetic matters, house style, lawyers and conflicts. Returns what OCR and quarantine did.
     A matter that is in the run folder already is not read again. A withdrawn one is refused, and its files are not opened."""
@@ -213,6 +224,12 @@ def load_core(app, dataset, say=lambda *_: None):
         app.add_matter(matter, team, chunks, made, unread)
         say(f"  matter: {matter}")
     styles, conflicts = syn / "closed_matter_styles.json", list(cfg["conflicts"])
+    closed, app.read_closed = closed_reader(syn)
+    for matter, c in closed.items():
+        try:
+            app.add_closed(matter, c["team"])
+        except Withdrawn as e:
+            say(f"  REFUSED: {e}")
     for s in json.loads(styles.read_text(encoding="utf-8")) if styles.exists() else []:
         conflicts += [[s["matter"], other] for other in s.get("conflicts_with", [])]
         made = _made_from(app, [s], [])
@@ -220,7 +237,8 @@ def load_core(app, dataset, say=lambda *_: None):
             if not app.holds(s["matter"], made, "style"):
                 app.add_style(s["matter"], s["team"], s["note"], s["approved_by"], made)
         except Withdrawn as e:
-            say(f"  REFUSED: {e}")
+            if s["matter"] not in closed:       # or it was said above
+                say(f"  REFUSED: {e}")
     app.seed_access("core", cfg["users"], conflicts)
     return scans
 

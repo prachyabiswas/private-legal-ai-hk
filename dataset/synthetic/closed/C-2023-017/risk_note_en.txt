@@ -1,0 +1,11 @@
+RISK NOTE
+Internal. Dated 9 May 2023. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Quillon Pantry buys Saffron Quay Foods. The price is HK$27,300,000.
+
+Clause: 9.2 caps every claim for breach at HK$2,730,000, and the claim period is one year.
+Risk: a recall of one product line would cost the Buyer more than the cap.
+Recommendation: take product recalls out of the cap and add an indemnity (彌償) from the Sellers.
+
+Clause: 11.5 lets the Buyer end the deal after a material adverse change (重大不利變動).
+Risk: the Sellers decide alone whether such a change has happened.
+Recommendation: let an independent accountant decide within ten days. Mr Mok should answer for the Sellers before completion (完成), and our team sends him the draft.

@@ -17,6 +17,7 @@ Then type a question, or a command:
   /conflict M-2025-014 M-2025-033   a conflict found later: closes both to every lawyer who had opened both
   /decide amy.wong M-2025-014       risk.partner gives one of them back. Only after /as risk.partner
   /revoke M-2025-014          the client withdraws the matter: shows the deletion certificate
+  /note C-2021-008 <text>     a partner adds a style note to a closed matter of the team. A note with a fact of the client is refused
   /backup <new folder>        copy the run folder, without the keys. Start with --run-dir <folder> to use it
   /audit <first characters>   reconstruct an earlier request. Only for risk.partner and the partner of that team
   /compare <code> <file>      is the firm's own copy of a paper the text that was read then?
@@ -38,6 +39,7 @@ from pathlib import Path
 from legal_ai.app import App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
+from legal_ai.practice_pack import NoteRefused
 from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_repair
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
@@ -396,7 +398,15 @@ class Demo:
                   "  WARNING: no new backup was made, and older ones do not open any more. Use /backup <folder>")
         elif cmd == "/backup":
             print(f"  backup made: {app.backup(rest)}" if rest else "  /backup <new folder>")
-        elif cmd in ("/who", "/log") and not self.user:
+        elif cmd == "/note" and self.user:
+            matter, _, text = rest.partition(" ")
+            if not text.strip():
+                raise ValueError("write the closed matter and the note: /note C-2021-008 <text>")
+            try:
+                print(f"  approved: this note now belongs to the style of the team and to {app.note(self.user, matter, text.strip())}")
+            except NoteRefused as e:            # only the partner who typed the note sees these words
+                print("  REFUSED: a style note may hold no fact of a client\n" + "\n".join(f"    {rule}: {words}" for rule, words in e.found))
+        elif cmd in ("/who", "/log", "/note") and not self.user:
             print("  Nobody is signed in. Use /as <lawyer> <matter>")
         elif cmd == "/who":
             for u, team in app.who(self.user).items():

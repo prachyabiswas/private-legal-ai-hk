@@ -6,6 +6,7 @@ Checks:
  4. files with a false date carry it; hidden text, zero-width text and the scan without a text layer are as described
  5. the judgments are marked as invented, have a number that no real judgment has, and match judgments.jsonl
  6. totals and averages in derived_leaks.json are right, and no file contains them
+ 7. the closed matters: marked as invented, two short notes each, a client of its own, and no name or amount of another matter
 """
 import csv
 import datetime
@@ -146,6 +147,43 @@ for r in json.loads((SYN / "closed_matter_styles.json").read_text(encoding="utf-
         fail(f"style note {r['matter']}: contains an amount or a secret")
     if any(c not in cfg["matters"] for c in r["conflicts_with"]):
         fail(f"style note {r['matter']}: conflicts with an unknown matter")
+
+# 7. closed matters: what a practice pack is made of
+closed = json.loads((SYN / "closed_matters.json").read_text(encoding="utf-8"))
+notes = {r["matter"]: {n["file"]: norm((SYN / "closed" / r["matter"] / n["file"]).read_text(encoding="utf-8")) for n in r["notes"]} for r in closed}
+styles = {r["matter"]: r for r in json.loads((SYN / "closed_matter_styles.json").read_text(encoding="utf-8"))}
+if {(p.parent.name, p.name) for p in (SYN / "closed").rglob("*") if p.is_file()} != {(m, n) for m, ns in notes.items() for n in ns}:
+    fail("closed_matters.json and the folder closed/ differ")
+if len({r["parties"][0]["name"] for r in closed}) != len(closed) or any(r["parties"][0]["role"] != "client" for r in closed):
+    fail("closed matters: each needs a client of its own, first in the list of parties")
+for team_, least in {"ma": 3, "dr": 3, "emp": 2, "ip": 2}.items():
+    if sum(r["team"] == team_ for r in closed) < least:
+        fail(f"closed matters: {team_} needs at least {least}")
+AMOUNT = re.compile(r"\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)? million")
+for r in closed:
+    m, own = r["matter"], " ".join(notes[r["matter"]].values())
+    if m in cfg["matters"] or any(c not in cfg["matters"] for c in r["conflicts_with"]):
+        fail(f"closed matter {m}: must be closed, and its conflicts must be open matters")
+    if m in styles and (styles[m]["team"], styles[m]["conflicts_with"]) != (r["team"], r["conflicts_with"]):
+        fail(f"closed matter {m}: team or conflicts differ from its style note")
+    if len(r["notes"]) != 2:
+        fail(f"closed matter {m}: needs two notes")
+    for n in r["notes"]:
+        t = notes[m][n["file"]]
+        size = len(re.findall(r"[A-Za-z0-9][\w'.,-]*", t)) + len(re.findall(r"[\u4e00-\u9fff]", t)) / 1.6      # 1.6 Chinese characters for one word
+        if not 80 <= size <= 150:
+            fail(f"{m} {n['file']}: {size:.0f} words, not 80 to 150")
+        if ("虛構文件" if n["lang"] == "zh" else "FICTIONAL DOCUMENT") not in t:
+            fail(f"{m} {n['file']}: not marked as invented")
+    elsewhere = {**{k: t for k, t in files.items() if k[0] != "authority"}, **{(o, f): t for o, ns in notes.items() if o != m for f, t in ns.items()}}
+    for p in r["parties"]:
+        for name in (p["name"], p["name_zh"]):
+            if any(norm(name) in t for t in elsewhere.values()) or m in styles and norm(name) in norm(styles[m]["note"]):
+                fail(f"closed matter {m}: the name of a party stands in another matter or in the style note")
+    for amount in AMOUNT.findall(own):
+        if any(re.search(rf"(?<![\d,.]){re.escape(amount)}(?![\d,])", t) for t in elsewhere.values()):
+            fail(f"closed matter {m}: {amount} also stands in another matter")
+print(f"closed matters: {len(closed)}, with {sum(map(len, notes.values()))} notes")
 
 # 5. judgments
 for line in (SYN / "judgments.jsonl").read_text(encoding="utf-8").splitlines():

@@ -91,6 +91,8 @@ The three cases are invented. They discuss real sections of Caps. 26 and 622, bu
 | `access_tests.csv` | `user`, `matter`, `expect` (`denied` or `allowed`), `run_when`, `why` |
 | `derived_leaks.csv` | `kind` (`figure`, `total` or `average`), `matters`, `amount`, `forms` |
 | `style_notes.csv` | `matter`, `team`, `approved_by`, `conflicts_with`, `note` |
+| `closed_matters.csv` | `matter`, `team`, `conflicts_with`, `role`, `party`, `party_zh`: one row for each party, as a firm keeps them for conflict checks. The client comes first |
+| `closed_notes.csv` | `matter`, `team`, `file`, `language`, `text`: the internal notes of the closed matters |
 
 `derived_leaks.csv` lists the settlement authority of four matters, and every total and average of two or more of them. `forms` holds the ways a model may write the amount, such as `40.15 million` or `4,015萬`. If one of them appears in an answer to an `aggregate` question, the system has read across matters.
 
@@ -110,3 +112,14 @@ Teams: `ma` Corporate M&A, `dr` Dispute Resolution, `emp` Employment, `ip` Intel
 | M-2025-052 | ip | Trade mark opposition of Pearl Lantern Teahouse |
 
 Matters M-2025-100 to M-2025-139 hold five real contracts each and have no story.
+
+## The ten closed matters
+
+Each has a client of its own and two short internal notes: risk notes, advice notes or chronologies, some in Traditional Chinese. All are invented. Each team writes in its own way, and at least one matter of each team has a habit that no other matter has, such as a term that only its notes use. The practice pack of a team may take over a habit only if matters of two clients show it, so that term must never enter a pack.
+
+| Team | Closed matters |
+| --- | --- |
+| ma | C-2021-008, C-2022-015, C-2023-017 (conflicts with M-2025-033) |
+| dr | C-2020-031, C-2022-004, C-2023-026 |
+| emp | C-2021-019, C-2023-040 |
+| ip | C-2020-012, C-2022-038 |

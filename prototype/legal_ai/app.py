@@ -18,6 +18,7 @@ from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
 from .ingest import CITE_RE, make_chunks, norm, question_language
+from .practice_pack import NoteRefused, problems, rules
 from .names import beyond_the_matter, named_cases, not_held, sections
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .seed import reader_version
@@ -81,7 +82,9 @@ class App:
         self._index = {}                # (matter, include_superseded) -> CachedIndex, dropped on erasure
         self.authority = {"chunks": [], "vecs": []}     # vecs: one array per added file
         self._law, self._law_sha, self._cases, self._sections = None, sha(""), {}, {}     # cases: number -> name. sections: law -> its numbers
-        self._styles = {}               # closed matter -> team
+        self._styles = {}               # closed matter with style notes -> team
+        self._closed = {}               # every closed matter -> team
+        self.read_closed = None         # read_closed(matter) gives the parties and the texts of a closed matter, from the files of the firm. They are not kept here
         self._ended = Counter()         # lawyer -> how many sessions were ended. An answer belongs to the session it was asked in
         self._seeded = []               # which first lists of lawyers were taken in
         try:
@@ -89,6 +92,7 @@ class App:
             if state:
                 self.gate.load(state)
                 self._styles, self._seeded, self._backup_due = state["styles"], state["seeded"], state["backup_due"]
+                self._closed = state.get("closed", {})
             cut_off = {m: Path(line["run_folder"]) for m, line in self.gate.withdrawn.items() if not line["finished"]}
             for folder in cut_off.values():     # a new master key made here would lock the matters there for good
                 if folder != self.root and (folder / "matter-keys.enc").exists():
@@ -106,7 +110,7 @@ class App:
         self.key_folder.close()
 
     def _save(self):
-        self.key_folder.save({**self.gate.dump(), "styles": self._styles, "seeded": self._seeded, "backup_due": self._backup_due})
+        self.key_folder.save({**self.gate.dump(), "styles": self._styles, "closed": self._closed, "seeded": self._seeded, "backup_due": self._backup_due})
 
     # ---- loading -------------------------------------------------------------------------------------------------
     @staticmethod
@@ -135,7 +139,7 @@ class App:
                 raise ValueError(f"this matter is already here as {twin[0]}")
 
     def _matters(self):
-        return {*self.gate.team_of, *self._styles, *self.store.matters()}
+        return {*self.gate.team_of, *self._styles, *self._closed, *self.store.matters()}
 
     def holds(self, matter, made, part=""):
         """True if this matter was already made from the same files, by an earlier start."""
@@ -177,15 +181,55 @@ class App:
             self._seeded.append(name)
             self._save()
 
-    def add_style(self, matter, team, note, approved_by, made=None):
-        """House style learned from a CLOSED matter (R1). It sits under that matter's own key, so withdrawing the
-        matter also removes what was learned from it (R2). A partner approves each note; amounts are refused."""
-        if re.search(r"\d{1,3}(,\d{3})+|\d{5,}", note):
-            raise ValueError("a style note must not contain amounts or other client facts")
+    def add_closed(self, matter, team):
+        """Puts a closed matter on the list. Its files stay in the files of the firm."""
         with self._lock:
             self.intake(matter)
+            if matter in self.gate.team_of:
+                raise ValueError("this matter is open")
+            if self._closed.get(matter) != team:
+                self._closed[matter] = team
+                self._save()
+
+    def _papers_of(self, matter):
+        """(parties, texts) to check a style note against. Never of a withdrawn matter: the intake comes first."""
+        if matter not in self._closed:
+            return [], [p["parent"][len(p["label"]):] for p in (self.store.try_load(matter) or {"chunks": []})["chunks"]]
+        try:
+            parties, texts = self.read_closed(matter)
+        except Exception:                       # the message could hold the name of a file
+            parties, texts = [], []
+        if not parties or not texts:
+            raise ValueError("the files of this closed matter cannot be read, so the note cannot be checked")
+        return parties, texts
+
+    def note(self, user, matter, text):
+        """A partner writes a style note for a closed matter of the team."""
+        with self._lock:
+            matter = next((m for m in self._closed if number(m) == number(matter)), None)
+            if user not in PARTNERS or not matter:
+                self.audit.append(**self._names(user, matter), outcome="denied")
+                raise PermissionError("a style note needs a closed matter of the team, and the partner of that team")
+            self.add_style(matter, self._closed[matter], text, user)
+            return matter
+
+    def add_style(self, matter, team, note, approved_by, made=None):
+        """House style learned from a CLOSED matter (R1). It sits under that matter's own key, so withdrawing the
+        matter also removes what was learned from it (R2). Only the partner of the team approves a note, and a note with a fact of
+        the client is refused. `made`: the note comes from a file, and a new version of that file replaces it."""
+        with self._lock:
+            self.intake(matter)
+            if PARTNERS.get(approved_by) != team or self._closed.get(matter, team) != team:
+                self.audit.append(**self._names(approved_by, matter), outcome="denied")
+                raise PermissionError("only the partner of the team approves a style note")
+            if found := problems(note, *self._papers_of(matter)):
+                self.audit.append(**self._names(approved_by, matter), outcome="style_refused", rules=rules(found))
+                raise NoteRefused(found)
+            old = self.store.try_load(matter, "style") or {"chunks": [], "made": None}
+            keep = [c for c in old["chunks"] if c.get("typed")] if made else old["chunks"]
+            new = {"matter": matter, "note": note, **({} if made else {"typed": True})}
             self.store.create(matter)
-            self.store.save(matter, [{"matter": matter, "note": note}], np.zeros((0, 1), np.float32), "style", made=made)
+            self.store.save(matter, [new, *keep] if made else [*keep, new], np.zeros((0, 1), np.float32), "style", made=made or old.get("made"))
             self._styles[matter] = team
             self._save()
             self.audit.append(user=approved_by, matter=matter, outcome="style_approved")
@@ -231,7 +275,7 @@ class App:
         """No note from a matter that conflicts with this one, or with any matter that the lawyer has ever opened."""
         with self._lock:
             used = [m for m, t in sorted(self._styles.items()) if t == team and self._style_fits(m, matter, user)][-2:]
-            notes = [self.store.load(m, "style")["chunks"][0]["note"] for m in used]
+            notes = [c["note"] for m in used for c in self.store.load(m, "style")["chunks"][-3:]]      # the newest three of each, so that the prompt stays short
         return "\n".join([TEAM_STYLES.get(team, "")] + notes).strip(), used
 
     def _style_fits(self, note_from, matter, user):
@@ -239,7 +283,7 @@ class App:
 
     def _team(self, matter):
         """The team of a matter, also after its withdrawal. None if there is no such matter."""
-        return self.gate.team_of.get(matter) or self._styles.get(matter) or self.gate.withdrawn.get(matter, {}).get("team")
+        return self.gate.team_of.get(matter) or self._closed.get(matter) or self._styles.get(matter) or self.gate.withdrawn.get(matter, {}).get("team")
 
     def _names(self, user, matter):
         """For the log. A name or a number that we do not know can be any typed text, such as the name of a client."""
@@ -569,6 +613,7 @@ class App:
         self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "by": by, "team": self._team(matter), "papers": len(names),
                                     "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"]), "questions": len(sealed)})
         self._styles.pop(matter, None)
+        self._closed.pop(matter, None)
         self._save()                            # from here on it is withdrawn, also if the computer stops now
         self._forget(matter)
         if hasattr(self.embedder, "forget"):    # while its text can still be read

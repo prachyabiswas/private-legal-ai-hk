@@ -1,0 +1,11 @@
+RISK NOTE
+Internal. Dated 12 March 2021. FICTIONAL DOCUMENT FOR SOFTWARE TESTING.
+Larkspur Dairy buys the shares of Tin Shui Cold Stores for HK$61,400,000.
+
+Clause: 7.3 gives a warranty (保證) that every cold room holds a valid licence.
+Risk: two licences ran out on 28 February 2021, and the Sellers have not told the Buyer.
+Recommendation: ask for an indemnity (彌償) of HK$1,900,000 before completion (完成).
+
+Clause: 12.1 lets the Buyer walk away after a material adverse change (重大不利變動).
+Risk: the wording leaves out the loss of a main customer, so the Buyer would still have to pay.
+Recommendation: add the loss of any customer above ten per cent of sales. Ms Yuen signs for the Sellers and should see the new wording first.

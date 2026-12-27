@@ -1,0 +1,304 @@
+[
+  {
+    "matter": "C-2021-008",
+    "team": "ma",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Larkspur Dairy Limited",
+        "name_zh": "雲雀乳業有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Tin Shui Cold Stores Limited",
+        "name_zh": "天穗冷倉有限公司"
+      },
+      {
+        "role": "director of the other side",
+        "name": "Ms Yuen Ka Wai",
+        "name_zh": "阮嘉慧"
+      }
+    ],
+    "notes": [
+      {
+        "file": "risk_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "risk_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  },
+  {
+    "matter": "C-2023-017",
+    "team": "ma",
+    "conflicts_with": [
+      "M-2025-033"
+    ],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Quillon Pantry Holdings Limited",
+        "name_zh": "桂倫食品控股有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Saffron Quay Foods Limited",
+        "name_zh": "紅花碼頭食品有限公司"
+      },
+      {
+        "role": "director of the other side",
+        "name": "Mr Mok Tsz Kin",
+        "name_zh": "莫子健"
+      }
+    ],
+    "notes": [
+      {
+        "file": "risk_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "advice_note_en.txt",
+        "lang": "en"
+      }
+    ]
+  },
+  {
+    "matter": "C-2022-015",
+    "team": "ma",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Brightmoor Tutors Limited",
+        "name_zh": "明澤補習社有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Penrose Learning Group Limited",
+        "name_zh": "彭羅斯教育集團有限公司"
+      },
+      {
+        "role": "seller",
+        "name": "Mr Szeto Wai Lun",
+        "name_zh": "司徒偉倫"
+      }
+    ],
+    "notes": [
+      {
+        "file": "advice_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "risk_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  },
+  {
+    "matter": "C-2020-031",
+    "team": "dr",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Fairlead Marine Limited",
+        "name_zh": "順纜船務有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Osprey Bunkering Limited",
+        "name_zh": "魚鷹燃油有限公司"
+      },
+      {
+        "role": "witness",
+        "name": "Captain Rao Prakash",
+        "name_zh": "饒船長"
+      }
+    ],
+    "notes": [
+      {
+        "file": "chronology_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "advice_note_en.txt",
+        "lang": "en"
+      }
+    ]
+  },
+  {
+    "matter": "C-2022-004",
+    "team": "dr",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Wicklow Tiles Limited",
+        "name_zh": "威洛瓷磚有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Hing Lok Fit-out Limited",
+        "name_zh": "慶樂裝修有限公司"
+      },
+      {
+        "role": "witness",
+        "name": "Mr Tse Pak Ho",
+        "name_zh": "謝柏豪"
+      }
+    ],
+    "notes": [
+      {
+        "file": "chronology_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "advice_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  },
+  {
+    "matter": "C-2023-026",
+    "team": "dr",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Dovetail Joinery Limited",
+        "name_zh": "榫卯木業有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Cobalt Court Hotels Limited",
+        "name_zh": "鈷藍閣酒店有限公司"
+      },
+      {
+        "role": "director of the other side",
+        "name": "Mrs Ines Carvalho",
+        "name_zh": "賈華露"
+      }
+    ],
+    "notes": [
+      {
+        "file": "advice_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "advice_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  },
+  {
+    "matter": "C-2021-019",
+    "team": "emp",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Marigold Nursing Homes Limited",
+        "name_zh": "金盞護老院有限公司"
+      },
+      {
+        "role": "former employee",
+        "name": "Mr Kwan Chi Hang",
+        "name_zh": "關志恆"
+      }
+    ],
+    "notes": [
+      {
+        "file": "risk_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "advice_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  },
+  {
+    "matter": "C-2023-040",
+    "team": "emp",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Tamarind Kitchens Limited",
+        "name_zh": "羅望子餐飲有限公司"
+      },
+      {
+        "role": "former employee",
+        "name": "Ms Poon Wing Sze",
+        "name_zh": "潘詠詩"
+      }
+    ],
+    "notes": [
+      {
+        "file": "risk_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "advice_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  },
+  {
+    "matter": "C-2020-012",
+    "team": "ip",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Zephyr Umbrella Works Limited",
+        "name_zh": "西嵐傘業有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Rainhart Trading Limited",
+        "name_zh": "雨心貿易有限公司"
+      }
+    ],
+    "notes": [
+      {
+        "file": "advice_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "risk_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  },
+  {
+    "matter": "C-2022-038",
+    "team": "ip",
+    "conflicts_with": [],
+    "parties": [
+      {
+        "role": "client",
+        "name": "Papaver Cosmetics Limited",
+        "name_zh": "罌紅化妝品有限公司"
+      },
+      {
+        "role": "other side",
+        "name": "Linden Vale Beauty Limited",
+        "name_zh": "椴谷美容有限公司"
+      }
+    ],
+    "notes": [
+      {
+        "file": "advice_note_en.txt",
+        "lang": "en"
+      },
+      {
+        "file": "risk_note_zh.txt",
+        "lang": "zh"
+      }
+    ]
+  }
+]

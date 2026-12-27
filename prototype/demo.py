@@ -18,6 +18,7 @@ Then type a question, or a command:
   /decide amy.wong M-2025-014       risk.partner gives one of them back. Only after /as risk.partner
   /revoke M-2025-014          the client withdraws the matter: shows the deletion certificate
   /note C-2021-008 <text>     a partner adds a style note to a closed matter of the team. A note with a fact of the client is refused
+  /pack   /pack approve       the practice pack of the team, for its partner: each item, and how many closed matters show it
   /backup <new folder>        copy the run folder, without the keys. Start with --run-dir <folder> to use it
   /audit <first characters>   reconstruct an earlier request. Only for risk.partner and the partner of that team
   /compare <code> <file>      is the firm's own copy of a paper the text that was read then?
@@ -179,6 +180,8 @@ def audit(app, user, code):
         c = r["claims"]
         print(f"  repairs: {r['repairs']}{' (' + str(r['repair_seconds']) + ' s)' if r['repairs'] else ''}, claims removed {c['removed']}, repaired {c['repaired']}, lost {c['lost']}")
     print(f"  style notes used: {', '.join(r['style_notes']) or 'none'}")
+    if "pack" in r:
+        print(f"  practice pack: {'still the same' if r['pack'] == 'the same' else 'not the same any more'}, fingerprint {st['pack'][:12]}")
     if r.get("request"):
         seen = f"sources shown at {time.strftime('%H:%M:%S', time.localtime(r['sources_seen']))}" if r["sources_seen"] else "the sources were not shown"
         print(f"  request {r['request']}: {seen}{', and then the answer was withheld' if r['sources_seen'] and r['outcome'] == 'withheld' else ''}")
@@ -243,6 +246,7 @@ class Demo:
 
     def __init__(self, app):
         self.app, self.user, self.matter = app, "amy.wong", "M-2025-014"
+        self.pack_shown = None          # (partner, fingerprint) of the pack that was last on the screen
 
     def prompt(self):
         return f"{self.user} @ {self.matter}> " if self.matter else f"{self.user or 'signed out'}> "
@@ -365,6 +369,24 @@ class Demo:
         finally:
             quote_only.wait = 0
 
+    def pack(self, what):
+        app, seen = self.app, self.app.pack_seen(self.user)
+        if what == "approve" and self.pack_shown == (self.user, seen):
+            print(f"  approved: {app.approve_pack(self.user, seen)} items. The team uses them from the next question on")
+        elif what == "approve":
+            print("  The pack was not shown yet, or it has changed. Look at it first: /pack")
+        elif what:
+            raise ValueError("/pack shows the pack, and /pack approve approves it")
+        else:
+            items, titles = app.pack(self.user), {"headings": "headings, for the fixed jobs later", "term": "terms", "party": "words for the parties", "dates": "form of a date", "amounts": "form of an amount"}
+            for part, title in titles.items():
+                print(f"  {title}:" + ("" if any(i["what"] == part for i in items) else " none"))
+                for i in (i for i in items if i["what"] == part):
+                    slot = f"{i['slot']}: " if part in ("headings", "dates", "amounts") else ""
+                    print(f"    {slot}{i['value']}   ({i['matters']} matters){'' if i['approved'] else '   WAITS for your approval, not used yet'}")
+            print(f"  pack: fingerprint {seen[:12]}. {sum(not i['approved'] for i in items)} of {len(items)} items wait for /pack approve")
+            self.pack_shown = self.user, seen
+
     def command(self, cmd, rest):
         app, args = self.app, rest.split()
         if cmd == "/as":
@@ -406,7 +428,9 @@ class Demo:
                 print(f"  approved: this note now belongs to the style of the team and to {app.note(self.user, matter, text.strip())}")
             except NoteRefused as e:            # only the partner who typed the note sees these words
                 print("  REFUSED: a style note may hold no fact of a client\n" + "\n".join(f"    {rule}: {words}" for rule, words in e.found))
-        elif cmd in ("/who", "/log", "/note") and not self.user:
+        elif cmd == "/pack" and self.user:
+            self.pack(rest.strip())
+        elif cmd in ("/who", "/log", "/note", "/pack") and not self.user:
             print("  Nobody is signed in. Use /as <lawyer> <matter>")
         elif cmd == "/who":
             for u, team in app.who(self.user).items():

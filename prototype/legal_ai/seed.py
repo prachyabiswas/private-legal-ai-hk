@@ -228,8 +228,11 @@ def load_core(app, dataset, say=lambda *_: None):
     for matter, c in closed.items():
         try:
             app.add_closed(matter, c["team"])
+            conflicts += [[matter, other] for other in c["conflicts_with"]]
         except Withdrawn as e:
             say(f"  REFUSED: {e}")
+        except ValueError as e:                 # the other matters still open. The next start tries it again
+            say(f"  NOT READ: {matter}: {e}")
     for s in json.loads(styles.read_text(encoding="utf-8")) if styles.exists() else []:
         conflicts += [[s["matter"], other] for other in s.get("conflicts_with", [])]
         made = _made_from(app, [s], [])
@@ -240,6 +243,7 @@ def load_core(app, dataset, say=lambda *_: None):
             if s["matter"] not in closed:       # or it was said above
                 say(f"  REFUSED: {e}")
     app.seed_access("core", cfg["users"], conflicts)
+    app.approve_first_packs()
     return scans
 
 

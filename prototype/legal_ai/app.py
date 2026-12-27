@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import erase, links
+from . import erase, links, practice_pack
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
@@ -24,7 +24,7 @@ from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .seed import reader_version
 from .verify import binding, body, merge, standing, to_repair, verify
 
-PROMPT_VERSION = "v5"
+PROMPT_VERSION = "v6"
 NO_ANSWER = "No verifiable source found. I cannot answer this."
 ONLY_THIS_MATTER = {"en": "I can only look in the open matter. I do not answer questions about the whole firm, all clients or other matters.",
                     "zh": "我只能查閱已開啟的案件。有關全所、所有客戶或其他案件的問題，我不會回答。"}
@@ -84,6 +84,8 @@ class App:
         self._law, self._law_sha, self._cases, self._sections = None, sha(""), {}, {}     # cases: number -> name. sections: law -> its numbers
         self._styles = {}               # closed matter with style notes -> team
         self._closed = {}               # every closed matter -> team
+        self._habits = {}               # closed matter -> what was learned from it, see practice_pack.learn
+        self._approved = set()          # keyed fingerprints of the pack items that a partner approved
         self.read_closed = None         # read_closed(matter) gives the parties and the texts of a closed matter, from the files of the firm. They are not kept here
         self._ended = Counter()         # lawyer -> how many sessions were ended. An answer belongs to the session it was asked in
         self._seeded = []               # which first lists of lawyers were taken in
@@ -92,12 +94,13 @@ class App:
             if state:
                 self.gate.load(state)
                 self._styles, self._seeded, self._backup_due = state["styles"], state["seeded"], state["backup_due"]
-                self._closed = state.get("closed", {})
+                self._closed, self._approved = state.get("closed", {}), set(state.get("approved", []))
             cut_off = {m: Path(line["run_folder"]) for m, line in self.gate.withdrawn.items() if not line["finished"]}
             for folder in cut_off.values():     # a new master key made here would lock the matters there for good
                 if folder != self.root and (folder / "matter-keys.enc").exists():
                     raise UnfinishedElsewhere(f"a withdrawal was cut off in {folder}. Start with that run folder first, so that it is finished")
             self.store, self.audit = MatterStore(self.root, self.key_folder), Audit(self.root / "audit.jsonl", self.key_folder, self._lock)
+            self._habits = {m: h["learned"] for m in self._closed if (h := self.store.try_load(m, "habits"))}
             for m in cut_off:
                 self._finish(m, stopped=True)
             self._backup_after_withdrawal()
@@ -110,7 +113,7 @@ class App:
         self.key_folder.close()
 
     def _save(self):
-        self.key_folder.save({**self.gate.dump(), "styles": self._styles, "closed": self._closed, "seeded": self._seeded, "backup_due": self._backup_due})
+        self.key_folder.save({**self.gate.dump(), "styles": self._styles, "closed": self._closed, "approved": sorted(self._approved), "seeded": self._seeded, "backup_due": self._backup_due})
 
     # ---- loading -------------------------------------------------------------------------------------------------
     @staticmethod
@@ -182,14 +185,74 @@ class App:
             self._save()
 
     def add_closed(self, matter, team):
-        """Puts a closed matter on the list. Its files stay in the files of the firm."""
+        """Reads a closed matter once and keeps its habits, under its own key. Its files stay in the files of the firm. An item that
+        comes into the pack through it waits for the partner."""
         with self._lock:
             self.intake(matter)
             if matter in self.gate.team_of:
                 raise ValueError("this matter is open")
-            if self._closed.get(matter) != team:
-                self._closed[matter] = team
+            new = self._closed.get(matter) != team
+            self._closed[matter] = team
+            if (self.store.try_load(matter, "habits") or {}).get("made") != practice_pack.LEARNER:
+                learned = practice_pack.learn(*self._papers_of(matter))
+                learned["clients"] = [self.key_folder.fingerprint("client", c) for c in learned["clients"]]
+                self.store.create(matter)
+                self.store.save(matter, [{"matter": matter, "habit": h} for h in learned["habits"]], np.zeros((0, 1), np.float32), "habits",
+                                made=practice_pack.LEARNER, learned=learned)
+                self._habits[matter], new = learned, True
+            if new:
                 self._save()
+
+    # ---- the practice pack of a team ---------------------------------------------------------------------------------
+    def _pack(self, team, matter=None, user=None):
+        """Worked out from the habits each time, and never written to the disk. With a matter: no closed matter counts that conflicts
+        with it, or with any matter that the lawyer has ever opened."""
+        items = practice_pack.pack({m: h for m, h in self._habits.items() if self._closed.get(m) == team and (not matter or self._style_fits(m, matter, user))})
+        return [{**i, "approved": self._item(team, i) in self._approved} for i in items]
+
+    def _item(self, team, item):
+        return self.key_folder.fingerprint("pack item", team + practice_pack.key_of(item))
+
+    def _usable(self, team, matter, user):
+        """The items for this lawyer and this matter that a partner has approved."""
+        return [i for i in self._pack(team, matter, user) if i["approved"]]
+
+    def _pack_print(self, items):
+        return self.key_folder.fingerprint("pack", "\n".join(map(practice_pack.key_of, items)))
+
+    def pack(self, user):
+        """The items of the team, for its partner: what, value, the number of closed matters behind it, and whether it is approved."""
+        with self._lock:
+            if user not in PARTNERS:
+                self.audit.append(**self._names(user, None), outcome="denied")
+                raise PermissionError("only the partner of a team sees its practice pack")
+            return self._pack(PARTNERS[user])
+
+    def pack_seen(self, user):
+        """Stands for the pack as it is now. approve_pack wants it back, so that nobody approves an item that was not shown."""
+        return self._pack_print(self.pack(user))
+
+    def approve_pack(self, user, seen, by=None):
+        """Approves every item of the pack that the partner has seen. Returns how many were waiting."""
+        with self._lock:
+            items = self.pack(user)
+            if seen != self._pack_print(items):
+                raise ValueError("the pack has changed since it was shown. Look at it first")
+            new = [i for i in items if not i["approved"]]
+            self._approved |= {self._item(PARTNERS[user], i) for i in new}
+            self._save()
+            self.audit.append(user=user, matter=None, outcome="pack_approved", items=len(new), pack=seen, **({"by": by} if by else {}))
+            return len(new)
+
+    def approve_first_packs(self):
+        """Once, for the first closed matters: in the name of the partners, and the log says so. Later items wait for /pack approve."""
+        with self._lock:
+            if "packs" in self._seeded:
+                return
+            for partner in PARTNERS:
+                self.approve_pack(partner, self.pack_seen(partner), by="the first start")
+            self._seeded.append("packs")
+            self._save()
 
     def _papers_of(self, matter):
         """(parties, texts) to check a style note against. Never of a withdrawn matter: the intake comes first."""
@@ -399,6 +462,7 @@ class App:
         except PermissionError:
             self.audit.append(**who, outcome="denied")
             raise
+        pack = given = []                       # the approved pack for this lawyer, and what of it goes into the prompt
         not_read = [f"{u['doc']}: {u['unread']}. The answer does not take it into account" for u in unread]
         if beyond_the_matter(question, matter):     # the figure of this matter would look like that of the firm
             rec = self.audit.append(**who, outcome="refused", why="beyond the open matter")
@@ -422,9 +486,14 @@ class App:
 
         def allowed():                          # hold the lock. Access may have changed since the question was asked
             return self._may_open(user, matter) and self.store.blob_sha256(matter) == version and session == self._ended[user] \
-                and all(m in self._styles and self._style_fits(m, matter, user) for m in styles_used)
+                and all(m in self._styles and self._style_fits(m, matter, user) for m in styles_used) \
+                and (not given or {*map(practice_pack.key_of, given)} <= {*map(practice_pack.key_of, self._usable(team, matter, user))})
         try:
             hits = self.retrieve(matter, question, top_matter, top_authority, include_superseded)
+            with self._lock:
+                pack = self._usable(team, matter, user)
+            given = practice_pack.fitting(pack, question, [body(h) for h in hits], question_language(question))
+            style = "\n".join([style, *practice_pack.as_style(given), *([practice_pack.NAMES] if given or styles_used else [])])
             if show:
                 with self._lock:                # the check and the record are one step. The screen comes after it, because it can be slow
                     if not allowed():
@@ -471,6 +540,7 @@ class App:
                 state={"team": team, "model": self.model, "prompt": PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
                        "reranker": getattr(self.reranker, "model_name", None), "index": version, "law": self._law_sha,
                        "reader": reader, "unread": [u["doc_no"] for u in unread], "old_drafts": include_superseded, "style": [fingerprint("matter", m) for m in styles_used],
+                       "pack": self._pack_print(pack),
                        "answer": fingerprint("answer", str([k["text"] for k in kept]))})
             if not still_ok:
                 raise withheld()
@@ -605,15 +675,20 @@ class App:
                 self._model.notify_all()
 
     def _close_and_erase(self, matter, by):
-        papers, style = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style"))
+        papers, style, habits = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style", "habits"))
         names = {x["doc"] for x in [*papers["chunks"], *papers.get("unread", [])]}
-        chunks = papers["chunks"] + style["chunks"]
+        chunks, team = papers["chunks"] + style["chunks"] + habits["chunks"], self._team(matter)
         sealed = self.store.sealed(matter) if matter in self.store.matters() else []
         needles = erase.traces(chunks, papers["vecs"], sealed, self.store.key_of(matter), names)
-        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "by": by, "team": self._team(matter), "papers": len(names),
+        items, was_closed = {*map(practice_pack.key_of, self._pack(team))}, matter in self._closed
+        self._habits.pop(matter, None)
+        left = self._pack(team)
+        gone = {"pack_items": len(items - {*map(practice_pack.key_of, left)})} if was_closed else {}
+        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "by": by, "team": team, **gone, "papers": len(names),
                                     "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"]), "questions": len(sealed)})
         self._styles.pop(matter, None)
         self._closed.pop(matter, None)
+        self._approved &= {self._item(t, i) for t in PARTNERS.values() for i in self._pack(t)}      # an item that comes back later waits again
         self._save()                            # from here on it is withdrawn, also if the computer stops now
         self._forget(matter)
         if hasattr(self.embedder, "forget"):    # while its text can still be read
@@ -625,7 +700,7 @@ class App:
         looked, found = erase.search(folders, matter, needles, {"audit.jsonl": self._other_records(matter), "access.json": self._other_lines(matter)})
         others = self.store.matters()
         found += [f"in the files of {m}" for m in sorted(others) if any(
-            c.get("matter") == matter for part in ("", "style") for c in (self.store.try_load(m, part) or {"chunks": []})["chunks"])]
+            c.get("matter") == matter for part in ("", "style", "habits") for c in (self.store.try_load(m, part) or {"chunks": []})["chunks"])]
         return {"looked": looked, "found": found, "others": len(others), "traces": bool(chunks or names)}
 
     def _certify(self, matter, start, stopped, server, looked, found, others, traces):
@@ -752,6 +827,9 @@ class App:
                     own.setdefault((c["doc_no"], c["clause"]), {})[self._passage(c)] = c
             may_open = self._leads(user, rec["matter"])
             notes = {self.key_folder.fingerprint("matter", m): m for m in self._styles}
+            state = rec.get("state", {})
+            if state.get("pack"):
+                rec["pack"] = "the same" if state["pack"] == self._pack_print(self._usable(state["team"], rec["matter"], rec["user"])) else "changed since"
         rec["sources_seen"] = next((r["ts"] for r in self.audit.records() if rec.get("request") and r.get("request") == rec["request"] and r["outcome"] == "sources_shown"), None)
         rec["style_notes"] = [notes.get(fp, "withdrawn since") for fp in rec.get("state", {}).get("style", [])]
         for s in rec.get("sources", []):

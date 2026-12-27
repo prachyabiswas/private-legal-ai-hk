@@ -24,7 +24,7 @@ def traces(chunks, vecs, sealed=(), key=b"", names=()):
     for t in (t for s in sealed for t in (s["question"], *(a["text"] for a in s["answer"]))):
         out |= {p.encode() for p in _pieces(t)} | {sha(t).encode()}
     for c in chunks:
-        texts = [c["note"]] if "note" in c else [c["text"], c["parent"]]
+        texts = [c["note"]] if "note" in c else [json.dumps(c["habit"], ensure_ascii=False)] if "habit" in c else [c["text"], c["parent"]]
         label = c.get("label", "")
         for t in texts:
             out |= {p.encode() for p in _pieces(t[len(label):])} | {sha(t).encode(), sha(t[len(label):]).encode()}
@@ -71,6 +71,7 @@ def certificate(matter, line, r):
              f"- its key, and the master key that locked it. A new master key now locks the keys of {many(r['others'], 'other matter')}.",
              "  Backups from before this time cannot be opened any more",
              f"- its encrypted files: {many(line['papers'], 'paper')} in {many(line['passages'], 'passage')}, and {many(line['style_notes'], 'style note')} learned from it",
+             *([f"- {many(line['pack_items'], 'item')} of the practice pack of the team. The pack was made again without this matter"] if "pack_items" in line else []),
              f"- {many(line['questions'], 'sealed question')} with the answers",
              f"- its search index and its vectors, in memory and in the cache; {server}", "",
              f"Search afterwards: {many(r['looked'], 'file')} in the run folder, the key folder and the cache, and the open files of {many(r['others'], 'other matter')}."

@@ -23,7 +23,8 @@ These pull against each other. A model trained on past matters gives good style,
 ![Architecture in four parts: prepare the files, answer a question in ten steps, forget a client, move a lawyer to another team](docs/architecture.png)
 
 - **One matter per request.** There is nothing to add up across clients. A question about the whole firm, all clients or other matters is refused before the search.
-- **No training on client files.** Style is kept as short notes under the matter's own key. Deleting the key removes the files, the index and the style together.
+- **No training on client files.** Style is kept as short notes and habits under the key of each closed matter. Deleting the key removes the files, the index and the style together.
+- **Nothing in a practice pack comes from one client alone.** Code, not the model, counts the habits of a team: headings, bilingual terms, words for the parties, and forms of dates and amounts. A habit counts only if closed matters of two clients show it.
 - **Code checks the citations, not another model.** The quote must be word for word in the source, except for capital letters, and the lawyer always sees the words of the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
 - **Who wrote a paper decides what it proves.** What the other side writes is shown as "The other side says", and only a signed or confirmed paper is shown as binding.
 - **Invisible text is set aside.** White or tiny type in a PDF never reaches the model, and the lawyer gets a warning.
@@ -42,6 +43,7 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Withdrawal | One key per matter. The files, the index, the style notes and the sealed questions go with it. Every file is then searched for leftovers, and a deletion certificate is written. The matter stays closed for good, also after a restart |
 | Backups | Each withdrawal makes a new master key, so older backups do not open. A new backup is made at once |
 | Model server | After a withdrawal the model is unloaded and loaded again, because the server keeps the last prompts in its memory. With Ollama on a laptop, the whole withdrawal took 11 and 14 seconds |
+| Practice pack | The code reads each closed matter once and keeps only its habits, encrypted. It makes the pack again at every start and after every withdrawal, and never writes it to the disk. After a withdrawal the pack is the same, byte for byte, as one made without that matter. A new item waits until the partner approves it with `/pack approve` |
 | Citations | Exact quote, values, laws, cases and clauses checked by code. If a claim fails, the model gets one chance to correct it, and the same check runs again |
 | Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
 | Audit | A signed log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal. Only the risk partner and the partner of the team can open a record. After a restart the program notices if the log was cut, changed or deleted |
@@ -51,14 +53,14 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 
 | Design | Prototype |
 | --- | --- |
-| Practice packs learned from closed matters | A fixed template per team and approved style notes |
+| Practice packs with headings that shape the fixed jobs | The packs are there. The model gets the terms and the words for the parties, and the headings wait for the fixed jobs |
 | Qwen3.8-27B on vLLM | A small model on Ollama, Qwen3.5 4B unless you choose another |
 | Master key in a key device | Master key in its own folder on disk |
 | HR list and sign-in | Demo commands. Anyone at the keyboard can sign in as anyone |
 
 ### What is only in the design
 
-Following links between documents, page images beside a quote, overnight jobs and the events table.
+The fixed jobs, page images beside a quote, overnight jobs and the events table. Clauses that name each other are already linked. The links from a letter to a clause are kept, and wait for the fixed jobs.
 
 ## Try it in five minutes, without any model
 

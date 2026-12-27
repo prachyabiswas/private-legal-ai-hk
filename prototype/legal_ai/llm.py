@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 from http.client import HTTPException
 
-MODEL, HOST = "qwen2.5:7b-instruct", "http://127.0.0.1:11434"
+MODEL, HOST = "qwen3.5:4b", "http://127.0.0.1:11434"
 # Six requests with this context fit on a 6 GB graphics card (PRD section 7). Ollama's own default is smaller, and it cuts
 # longer prompts without an error, so the size is always set here and cutting is switched off in `post`.
 NUM_CTX = 8192

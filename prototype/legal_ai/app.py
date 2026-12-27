@@ -638,6 +638,21 @@ class App:
     def _leads(self, user, *matters):
         return user in PARTNERS and PARTNERS[user] in map(self._team, matters)
 
+    def who(self, user):
+        """The lawyers that this user may see. Who works on which matter can itself be secret, also inside the firm."""
+        with self._lock:
+            return {u: d["team"] for u, d in self.gate.users.items() if user in (u, RISK_PARTNER) or PARTNERS.get(user) == d["team"]}
+
+    def log_for(self, user):
+        """The records that this user may see: risk.partner all of them, a partner those of the team, a lawyer the own ones."""
+        with self._lock:
+            def mine(r):
+                if user in PARTNERS:                # a record without a matter, such as a move, belongs to the team where the lawyer is now
+                    return self._leads(user, r.get("matter"), *r.get("others", [])) or r["user"] == user \
+                        or not r.get("matter") and self.gate.users.get(r["user"], {}).get("team") == PARTNERS[user]
+                return user == RISK_PARTNER or user in self.gate.users and r["user"] == user
+            return [r for r in self.audit.records() if mine(r)]
+
     def reconstruct(self, code, user):
         """One request as it was. Each source is checked against the text still held in the office. After a withdrawal the
         document number, clause, date and fingerprint of a client passage stay. Names of papers only for the partner of the team."""

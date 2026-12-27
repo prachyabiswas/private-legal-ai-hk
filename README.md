@@ -45,14 +45,14 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Citations | Exact quote, values, laws, cases and clauses checked by code |
 | Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
 | Audit | A signed log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal. Only the risk partner and the partner of the team can open a record. After a restart the program notices if the log was cut, changed or deleted |
-| Quarantine | Invisible text set aside. Scans are read if an OCR tool is installed |
+| Quarantine | Invisible text set aside. Scans are read on this computer with RapidOCR, if it is installed |
 
 ### What is simpler than in the design
 
 | Design | Prototype |
 | --- | --- |
 | Practice packs learned from closed matters | A fixed template per team and approved style notes |
-| Qwen3.8-27B on vLLM | A small model on Ollama, Qwen2.5 7B unless you choose another |
+| Qwen3.8-27B on vLLM | A small model on Ollama, Qwen3.5 4B unless you choose another |
 | Master key in a key device | Master key in its own folder on disk |
 | HR list and sign-in | Demo commands. Anyone at the keyboard can sign in as anyone |
 
@@ -75,7 +75,7 @@ python3 demo.py --dataset ../dataset --embedder hash --llm none --fresh
 
 `--fresh` starts from zero. It deletes the demo's own three folders in your home folder: `legal-ai-demo`, `legal-ai-keys` and `legal-ai-backup`. Leave it out, and the demo goes on where it ended.
 
-In this mode the demo only quotes the best matching clause or sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are skipped, because reading them needs an OCR tool. Try these lines in order:
+In this mode the demo only quotes the best matching clause or sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are skipped. To read them too, add `rapidocr onnxruntime` to the install line. No download is needed later. Try these lines in order:
 
 ```
 What is the current indemnity cap?
@@ -97,7 +97,7 @@ What is the current indemnity cap?
 /log
 ```
 
-The first question shows its sources and then a quote. `/papers` shows who wrote each paper and whether it binds. `/during` moves the lawyer while his answer is being written, so the answer is withheld. After the move, after the new conflict and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. To see the record of the first question, type `/audit` and the code that stood under its answer. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
+The first question shows its sources and then a quote. `/papers` shows who wrote each paper and whether it binds. `/during` moves the lawyer while his answer is being written, so the answer is withheld. After the move, after the new conflict and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. `/log` shows a partner only the records of the own team. To see the record of the first question, type `/audit` and the code that stood under its answer. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
 
 To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 

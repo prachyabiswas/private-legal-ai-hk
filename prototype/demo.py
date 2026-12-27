@@ -20,7 +20,8 @@ Then type a question, or a command:
   /backup <new folder>        copy the run folder, without the keys. Start with --run-dir <folder> to use it
   /audit <first characters>   reconstruct an earlier request. Only for risk.partner and the partner of that team
   /compare <code> <file>      is the firm's own copy of a paper the text that was read then?
-  /who   /log   /help   /quit      Ctrl+C stops an answer, not the demo
+  /who   /log                 the lawyers and the log: risk.partner sees all, a partner the own team, a lawyer only the own lines
+  /help   /quit               Ctrl+C stops an answer, not the demo
 """
 import argparse
 import os
@@ -362,12 +363,14 @@ class Demo:
                   "  WARNING: no new backup was made, and older ones do not open any more. Use /backup <folder>")
         elif cmd == "/backup":
             print(f"  backup made: {app.backup(rest)}" if rest else "  /backup <new folder>")
+        elif cmd in ("/who", "/log") and not self.user:
+            print("  Nobody is signed in. Use /as <lawyer> <matter>")
         elif cmd == "/who":
-            for u, d in app.gate.users.items():
+            for u, team in app.who(self.user).items():
                 has, closed = app.open_to(u)
-                print(f"  {u:14} {d['team']:4} {', '.join(has) or '-'}{'   closed by a conflict: ' + ', '.join(closed) if closed else ''}")
+                print(f"  {u:14} {team:4} {', '.join(has) or '-'}{'   closed by a conflict: ' + ', '.join(closed) if closed else ''}")
         elif cmd == "/log":
-            for r in app.audit.records()[-15:]:
+            for r in app.log_for(self.user)[-15:]:
                 by = f", recorded by {r['by']}" if r.get("by") else ""
                 others = f"{' and not' if r['outcome'] == 'decided' else ' and'} {', '.join(r['others'])}" if r.get("others") else ""
                 request = f"  request {r['request']}" if r.get("request") else ""

@@ -72,9 +72,9 @@ def _straighten(image):
 
 def _ocr(path):
     try:
-        from rapidocr_onnxruntime import RapidOCR
-        result, _ = RapidOCR()(np.asarray(_straighten(_open(path)).convert("RGB")))
-        return "\n".join(line[1] for line in result or []), "rapidocr"
+        from rapidocr import RapidOCR
+        result = RapidOCR(params={"Global.log_level": "critical"})(np.asarray(_straighten(_open(path)).convert("RGB")))
+        return "\n".join(result.txts or ()), "rapidocr"
     except ImportError:
         pass
     try:
@@ -82,7 +82,7 @@ def _ocr(path):
         langs = "+".join(x for x in ("eng", "chi_tra") if x in pytesseract.get_languages())
         return pytesseract.image_to_string(_straighten(_open(path)), lang=langs or None), f"tesseract ({langs})"
     except (ImportError, OSError):
-        return "", "NOT READ: install rapidocr-onnxruntime, or Tesseract with pytesseract"
+        return "", "NOT READ: install rapidocr and onnxruntime"
 
 
 def read_doc(path):
@@ -98,7 +98,7 @@ def reader_version():
     """Changes with our reading code and with the PDF and OCR tools. Another reader can give slightly different text."""
     code = b"".join((Path(__file__).parent / f).read_bytes().replace(b"\r\n", b"\n") for f in ("ingest.py", "seed.py"))
     tools = []
-    for tool in ("pdfplumber", "pdfminer.six", "rapidocr-onnxruntime", "pytesseract"):
+    for tool in ("pdfplumber", "pdfminer.six", "rapidocr", "onnxruntime"):
         try:
             tools.append(f"{tool} {metadata.version(tool)}")
         except metadata.PackageNotFoundError:

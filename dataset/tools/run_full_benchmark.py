@@ -112,7 +112,7 @@ def main(argv=None):
     ap.add_argument("--legal-ai-path", default=os.environ.get("LEGAL_AI_PATH", str(ROOT.parent / "prototype")))
     ap.add_argument("--embedder", default="BAAI/bge-m3", help="'hash' is a test stand-in")
     ap.add_argument("--reranker", default="BAAI/bge-reranker-v2-m3", help="or 'none'")
-    ap.add_argument("--model", default="qwen2.5:7b-instruct")
+    ap.add_argument("--model", default="qwen3.5:4b")
     ap.add_argument("--host", "--ollama-host", default="http://127.0.0.1:11434")
     ap.add_argument("--concurrency", type=int, default=6)
     ap.add_argument("--per-type", type=int, default=0, help="only this many questions of each type (0 = all)")

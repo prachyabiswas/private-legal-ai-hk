@@ -414,12 +414,39 @@ def test_conflict_and_decision_in_the_demo(two, capsys):
     d.do("/as risk.partner")
     assert d.prompt() == "risk.partner> " and "m_new stays closed" in out("/decide alice m_acme")
     assert "/as" in out(Q)                                                  # a partner asks nothing
+    assert "risk.partner" in out("/log")
     d.do("/as partner.ma")
     assert d.prompt() == "partner.ma> " and f"sealed question: {Q}" in out(f"/audit {code}")
     assert "matter" in out("/as alice") and d.prompt() == "partner.ma> "
-    assert "risk.partner" in out("/log")
     records = {r["outcome"]: r.get("by") for r in two.audit.records()}
     assert records["conflict"] == records["decided"] == "risk.partner"
+
+
+def test_who_and_log_show_only_what_this_user_may_know(two, capsys):
+    two.add_matter("m_side", "dr", make_chunks("m_side", "d", "Some words here.")); two.add_conflict("m_acme", "m_side")
+    two.ask("alice", "m_acme", Q); two.ask("bob", "m_beta", "delivery")     # bob works on the other side of her matter
+    two.move_team("carl", "dr"); two.offboard("dora")
+    d = demo.Demo(two)
+
+    def out(line):
+        capsys.readouterr(); d.do(line)
+        return capsys.readouterr().out
+    lines = lambda text: [x.split() for x in text.splitlines() if "log unbroken" not in x]
+    d.do("/as alice m_acme")
+    assert [x[0] for x in lines(out("/who"))] == ["alice"] and {x[2] for x in lines(out("/log"))} == {"alice"}
+    d.do("/as partner.ma")
+    assert {x[0] for x in lines(out("/who"))} == {u for u, w in two.gate.users.items() if w["team"] == "ma"}
+    said = out("/log")
+    assert "alice m_acme" in said and "conflict" in said and "bob" not in said and "carl" not in said       # he is in dr now
+    d.do("/as partner.dr")
+    assert {x[0] for x in lines(out("/who"))} == {"bob", "carl"} and "bob m_beta" in out("/log") and "alice" not in out("/log") and "moved           carl" in out("/log")
+    d.do("/as risk.partner")
+    assert {x[0] for x in lines(out("/who"))} == set(two.gate.users) and all(x in out("/log") for x in ("alice", "bob", "carl", "dora"))
+    for nobody in ("system", "unknown", "dora", "mallory"):                 # names that stand in the log, or once stood here
+        d.do(f"/as {nobody} m_acme")
+        assert not lines(out("/who")) and not lines(out("/log"))
+    d.sign_out("mallory")
+    assert "Nobody is signed in" in out("/who") and "Nobody is signed in" in out("/log")
 
 
 # ---- sources first (R3, R4) ---------------------------------------------------------------------------------------
@@ -1922,6 +1949,7 @@ def ollama():
 
 
 def test_model_settings_match_the_chosen_model(ollama):
+    assert demo.options(["--dataset", "x"]).model == "qwen3.5:4b"
     ollama.reply = 200, {"message": {"content": '{"claims": []}'}, "done_reason": "stop", "eval_count": 5}
     assert ollama_generate("q", [{"parent": "text"}], host=ollama.url) == {"claims": []}
     assert ollama.got["options"]["num_ctx"] == 8192 and ollama.got["think"] is False

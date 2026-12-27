@@ -6,7 +6,7 @@ A local assistant that answers from one matter's files and Hong Kong law, shows 
 
 ```bash
 pip install -r requirements.txt
-ollama pull qwen2.5:7b-instruct
+ollama pull qwen3.5:4b
 python3 -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('BAAI/bge-m3'); CrossEncoder('BAAI/bge-reranker-v2-m3')"
 ```
 
@@ -31,7 +31,7 @@ python3 tools/run_full_benchmark.py --concurrency 6              # the full benc
 
 The first run embeds about 13,000 law passages, and the benchmark adds 200 contracts. That is slow without a GPU. The vectors of the law are cached, so later runs start faster. Those of the matters and the contracts are made again each time, because vectors of client files are never kept.
 
-Each request has a context of 8,192 tokens. A prompt that does not fit is refused with an error and is never cut. Six requests at once need roughly 7 to 8 GB of memory for this 7B model. This is an estimate. With less memory, lower `OLLAMA_NUM_PARALLEL` or try a smaller model with `--model`.
+Each request has a context of 8,192 tokens. A prompt that does not fit is refused with an error and is never cut. With six requests at once, about two thirds of `qwen3.5:4b` fitted on a graphics card with 6 GB, and the rest ran on the processor. `--model qwen3.5:2b` fits fully. With less memory, lower `OLLAMA_NUM_PARALLEL`.
 
 ## Choose the model for your computer
 
@@ -42,6 +42,15 @@ python3 tools/select_model.py --models-dir /path/for/the/models    # several hou
 ```
 
 The script downloads three models and, if the connection drops, tries again until they are complete. Then it checks each one, runs all core questions with them and picks one. Only a model that fits fully on the graphics card can win, and the others stay in the table to compare. If none fits, the one with the largest share on the card wins. Of the models that fit, the one with the most correct answers wins. If two are within 2 answers of each other, the faster one wins. Then it compares the winner with plain RAG and with the model alone. It starts its own Ollama server, and after a stop the same command goes on where it was. The result is `summary.md` in `legal-ai-run` in your home folder.
+
+**Our choice** after the run of 27 December 2026 on a laptop with a 6 GB graphics card, with the code of that day:
+
+| Model | Correct answers | Answers per minute, six at once | On the graphics card |
+| --- | --- | --- | --- |
+| **`qwen3.5:4b`** | 61 of 66 | 14.5 | 67% |
+| `qwen3.5:2b` | 56 of 66 | 52.5 | 100% |
+
+The rule of the script picks `qwen3.5:2b`, because it fits fully on the card. We chose `qwen3.5:4b` by hand: five more right answers count more than the speed. `qwen2.5:7b-instruct` was out, because it refused the settings of the request.
 
 ## Where the demo keeps its files
 
@@ -86,7 +95,9 @@ The next start goes on where the last one ended: a lawyer who moved stays in the
 
 `/as partner.ma` works without a matter, and so do partner.dr, partner.emp, partner.ip and risk.partner. The demo records a withdrawal, a move, a grant and a conflict in the name of risk.partner. Only `/decide` needs `/as risk.partner`.
 
-Other commands: `/leave`, `/who`, `/log`, `/help`, `/quit`. Ctrl+C stops an answer, not the demo.
+`/who` and `/log` show risk.partner everything, a partner the own team, and a lawyer only the own lines. Who works on which matter can itself be a secret.
+
+Other commands: `/leave`, `/help`, `/quit`. Ctrl+C stops an answer, not the demo.
 
 ## Not built yet
 
@@ -108,7 +119,7 @@ Links between documents, one repair of a failed answer, page images beside a quo
 - A withdrawal waits up to 5 minutes for the running answers. If one takes longer, or the model server does not confirm that it is empty, the certificate says that the server must be restarted. This was tested with a stand-in server, not yet with a real one.
 - An answer that is stopped with Ctrl+C is never shown, but the model writes it to the end.
 - A fingerprint in the log cannot be tested without the key in the key folder. A partner can still test a guess with `/compare`, and each try is logged.
-- There is no sign-in: anyone at the keyboard can use `/as partner.ma`. `/who` and `/log` are the view of the person who runs the demo and are open to every user. They show no client text.
+- There is no sign-in: anyone at the keyboard can use `/as partner.ma`. So the limits of `/who` and `/log` are only as good as that sign-in.
 - The log cannot protect itself from someone who controls the key folder too. In a copy that was made by hand, nobody can tell whether later records are missing.
 - `/compare` needs the same version of the text reader. If another one was used then, it says so.
 - Users, teams and conflicts are in one file in the key folder. A real system needs sign-in, and the keys on a separate device with a second one as its backup: here, the key folder exists once, and without it nothing opens.

@@ -222,25 +222,42 @@ def split_words(text, size, overlap):
     return out + [text[i:].strip()]
 
 
-def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None, flagged=False, paper=None):
+UNCERTAIN = 0.85        # the score of the OCR for a line. Below it, words or digits can be wrong
+
+
+def _scan_marks(parents, scan):
+    """What the lawyer is told about each passage: None, or that it was read from a scan. A line that is in no passage, because it
+    was too weak to use, counts for all of them."""
+    lines = [(norm(t), s) for t, s in scan]
+    lost = [s for t, s in lines if not any(t in p for p in parents)]
+    scores = [[s for t, s in lines if t in p] + lost for p in parents]
+    return [None if not s else "read from a scan" + ", UNCERTAIN" * (min(s) < UNCERTAIN) for s in scores]
+
+
+def listed(paper):
+    """What the version list says about a paper, from its row."""
+    return {"author": paper.get("author", "other side"), "status": paper.get("status", "not known"),
+            "confirmed": str(paper.get("confirmed", "")).lower() == "true", "paper_version": int(paper.get("version", 1))}
+
+
+def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None, flagged=False, paper=None, scan=()):
     """One passage for each clause, or for each 1,500 characters of a paper without clause numbers.
     `flagged` marks every passage of a file that needs a warning, for example because it held invisible text.
-    `paper` is its row in the version list. Without one the author is not known, and that counts as the other side."""
-    whole, paper = norm(text), paper or {}
-    listed = {"author": paper.get("author", "other side"), "status": paper.get("status", "not known"),
-              "confirmed": str(paper.get("confirmed", "")).lower() == "true", "paper_version": int(paper.get("version", 1))}
+    `paper` is its row in the version list. Without one the author is not known, and that counts as the other side.
+    `scan` is each line that came from a scan, with its score."""
+    whole, about = norm(text), listed(paper or {})
     if not whole:
         return []
-    eff, flagged, chunks, pi = body_date(whole), flagged or injection_flag(whole), [], 0
+    eff, flagged, chunks, passages = body_date(whole), flagged or injection_flag(whole), [], []
     for clause, block in clauses(text) or [(None, whole)]:
         where = clause and (clause if "para." in clause else f"clause {clause}")
         bits = [b for b in (doc_title and f"Document: {doc_title}", where) if b]
         label = f"[{', '.join(bits)}] " if bits else ""
-        for parent in split_words(norm(block), 1500, 150):
-            pid = f"{matter}-{doc_id}-p{pi}"
-            pi += 1
-            for ci, child in enumerate(split_words(parent, 400, 80)):
-                chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged, clause=clause, **listed))
+        passages += [(clause, label, parent) for parent in split_words(norm(block), 1500, 150)]
+    for pi, ((clause, label, parent), mark) in enumerate(zip(passages, _scan_marks([p for *_, p in passages], scan))):
+        pid = f"{matter}-{doc_id}-p{pi}"
+        for ci, child in enumerate(split_words(parent, 400, 80)):
+            chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged, clause=clause, scan=mark, **about))
     return chunks
 
 

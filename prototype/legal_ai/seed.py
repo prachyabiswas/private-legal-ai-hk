@@ -3,7 +3,6 @@ import csv
 import hashlib
 import json
 import os
-import tempfile
 from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
@@ -12,13 +11,15 @@ from typing import NamedTuple
 import numpy as np
 
 from .gate import Withdrawn
-from .ingest import make_authority_chunks, make_chunks, make_judgment_chunks
+from .ingest import listed, make_authority_chunks, make_chunks, make_judgment_chunks
 
 
 class Read(NamedTuple):
     text: str           # what a reader can see. Pages of a PDF are separated by a form feed
     how: str
     hidden: str = ""    # what a reader cannot see: set aside, never sent to the model
+    unread: str = ""    # what could not be read, for the lawyer: "NOT READ: ..." or "page 2 of 3 NOT READ: ..."
+    scan: tuple = ()    # (line, score) of each line that came from a scan
 
 
 def _visible(ch):
@@ -34,30 +35,28 @@ def _visible(ch):
 
 
 def _read_pdf(path):
-    """Quarantine for PDFs: visible text and invisible text apart. A page without any text is a scan and goes to OCR."""
+    """Quarantine for PDFs: visible text and invisible text apart. A page without any visible text is a scan and goes to OCR."""
     import pdfplumber
-    text, hidden, how = [], [], {"pdf text"}
+    text, hidden, how, scan, unread = [], [], set(), (), {}
     with pdfplumber.open(path) as pdf:
-        for page in pdf.pages:
-            if not page.chars:
-                with tempfile.TemporaryDirectory() as tmp:
-                    page.to_image(resolution=200).original.save(f"{tmp}/page.png")
-                    seen, by = _ocr(f"{tmp}/page.png")
-                text.append(seen)
-                how = how - {"pdf text"} | {by}
-                continue
-            text.append(page.filter(_visible).extract_text())
+        for n, page in enumerate(pdf.pages, 1):
+            seen = page.filter(_visible).extract_text()
             hidden.append(page.filter(lambda ch: ch.get("object_type") == "char" and not _visible(ch)).extract_text())
-    return Read("\n\f".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()))
-
-
-def _open(path):
-    from PIL import Image
-    return Image.open(path)
+            if seen.strip():
+                how.add("pdf text")
+            else:                               # the picture of the page stays in memory: a file could be recovered after a withdrawal
+                r = _ocr(page.to_image(resolution=200).original)
+                seen, scan = r.text, scan + r.scan
+                how.add(r.how)
+                if r.unread:
+                    unread[n] = r.unread
+            text.append(seen)
+        some = f"page{'s' * (len(unread) > 1)} {', '.join(map(str, unread))} of {len(pdf.pages)} " if unread and len(unread) < len(pdf.pages) else ""
+    return Read("\n\f".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()), some + next(iter(unread.values()), ""), scan)
 
 
 def _straighten(image):
-    """Remove specks and tilt. Tesseract returns nothing at all for a noisy page that leans by 2.5 degrees."""
+    """Remove specks and tilt. Only for a page on which the OCR finds nothing: it reads our other scans better as they are."""
     from PIL import Image, ImageFilter
     image = image.convert("L").filter(ImageFilter.MedianFilter(3))
     small = np.asarray(image.resize((max(image.width // 4, 1), max(image.height // 4, 1))), dtype=np.float32)
@@ -70,27 +69,46 @@ def _straighten(image):
     return image.rotate(angle, resample=Image.Resampling.BICUBIC, fillcolor=243) if angle else image
 
 
-def _ocr(path):
+WEAK = 0.5      # a line with a lower score is noise. It is left out, and the paper is then marked as uncertain
+
+
+def _lines(image):
+    """[(line, score)] of a picture. It goes to the OCR in memory, and nothing about it is logged."""
+    from rapidocr import RapidOCR
+    r = RapidOCR(params={"Global.log_level": "critical", "Global.text_score": 0.0})(np.asarray(image.convert("RGB")))
+    return [(t, float(s)) for t, s in zip(r.txts or (), r.scores or ()) if any(c.isalnum() for c in t)]
+
+
+def _ocr(image):
     try:
-        from rapidocr import RapidOCR
-        result = RapidOCR(params={"Global.log_level": "critical"})(np.asarray(_straighten(_open(path)).convert("RGB")))
-        return "\n".join(result.txts or ()), "rapidocr"
+        lines = _lines(image)
+        if not any(s >= WEAK for _, s in lines):
+            lines = _lines(_straighten(image))
     except ImportError:
-        pass
-    try:
-        import pytesseract
-        langs = "+".join(x for x in ("eng", "chi_tra") if x in pytesseract.get_languages())
-        return pytesseract.image_to_string(_straighten(_open(path)), lang=langs or None), f"tesseract ({langs})"
-    except (ImportError, OSError):
-        return "", "NOT READ: install rapidocr and onnxruntime"
+        return Read("", "not read", unread="NOT READ: install rapidocr and onnxruntime")
+    text = "\n".join(t for t, s in lines if s >= WEAK)
+    return Read(text, "rapidocr", unread="" if text else "NOT READ: the OCR found no text", scan=tuple(lines) if text else ())
 
 
 def read_doc(path):
     """A .txt, .pdf or image file as a Read. Needs no network."""
     path = Path(path)
     if path.suffix.lower() == ".txt":
-        return Read(path.read_text(encoding="utf-8"), "text")
-    return _read_pdf(path) if path.suffix.lower() == ".pdf" else Read(*_ocr(path))
+        text = path.read_text(encoding="utf-8")
+        return Read(text, "text", unread="" if text.strip() else "NOT READ: the file is empty")
+    if path.suffix.lower() == ".pdf":
+        return _read_pdf(path)
+    from PIL import Image
+    with Image.open(path) as image:
+        return _ocr(image)
+
+
+def read_or_report(path):
+    """Like read_doc, but a file that does not open is reported and does not stop the others."""
+    try:
+        return read_doc(path)
+    except Exception as e:                      # a broken PDF can raise anything. The message could hold text of the paper
+        return Read("", "not read", unread=f"NOT READ: the file does not open ({type(e).__name__})")
 
 
 @lru_cache
@@ -174,7 +192,7 @@ def load_core(app, dataset, say=lambda *_: None):
     rows = list(csv.DictReader((syn / "manifest.csv").open(encoding="utf-8")))
     scans = []
     for matter, team in cfg["matters"].items():
-        chunks, mine = [], [r for r in rows if r["matter"] == matter]
+        chunks, unread, mine = [], [], [r for r in rows if r["matter"] == matter]
         try:
             app.intake(matter)
         except Withdrawn as e:
@@ -186,11 +204,13 @@ def load_core(app, dataset, say=lambda *_: None):
             continue
         for r in mine:
             p = syn / "matters" / matter / r["file"]
-            doc = read_doc(p)
-            if doc.how not in ("text", "pdf text") or doc.hidden:
-                scans.append({"file": p.name, "read_with": doc.how, "characters": len(doc.text.strip()), "invisible_characters_set_aside": len(doc.hidden)})
-            chunks += make_chunks(matter, p.name.replace(".", "_"), doc.text, superseded=r["superseded"] == "true", doc_title=p.stem, flagged=bool(doc.hidden), paper=r)
-        app.add_matter(matter, team, chunks, made)
+            doc, name, old = read_or_report(p), p.name.replace(".", "_"), r["superseded"] == "true"
+            if doc.unread:
+                unread.append({"doc": name, "unread": doc.unread, "superseded": old, **listed(r)})
+            if doc.how not in ("text", "pdf text") or doc.hidden or doc.unread:
+                scans.append({"file": p.name, "read_with": doc.unread or doc.how, "characters": len(doc.text.strip()), "invisible_characters_set_aside": len(doc.hidden)})
+            chunks += make_chunks(matter, name, doc.text, superseded=old, doc_title=p.stem, flagged=bool(doc.hidden), paper=r, scan=doc.scan)
+        app.add_matter(matter, team, chunks, made, unread)
         say(f"  matter: {matter}")
     styles, conflicts = syn / "closed_matter_styles.json", list(cfg["conflicts"])
     for s in json.loads(styles.read_text(encoding="utf-8")) if styles.exists() else []:

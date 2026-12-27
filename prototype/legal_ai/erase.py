@@ -17,9 +17,9 @@ def _pieces(text):
             yield from (cut, json.dumps(cut, ensure_ascii=False)[1:-1], json.dumps(cut)[1:-1])
 
 
-def traces(chunks, vecs, sealed=(), key=b""):
+def traces(chunks, vecs, sealed=(), key=b"", names=()):
     """Everything that could show that this matter was here: its key, names of papers, passages, questions and answers, their plain
-    hashes, and vectors."""
+    hashes, and vectors. `names` are papers without any text, because they could not be read."""
     out = {key} if key else set()
     for t in (t for s in sealed for t in (s["question"], *(a["text"] for a in s["answer"]))):
         out |= {p.encode() for p in _pieces(t)} | {sha(t).encode()}
@@ -29,8 +29,9 @@ def traces(chunks, vecs, sealed=(), key=b""):
         for t in texts:
             out |= {p.encode() for p in _pieces(t[len(label):])} | {sha(t).encode(), sha(t[len(label):]).encode()}
         title = re.search(r"Document: (.+?)(?:, (?:clause|\w+, para\.)|\] $)", label)
-        for name in filter(None, (c.get("doc"), title and title[1])):       # a short name could be part of any random text
-            out.add((name if len(name) >= 8 else f'"{name}"').encode())
+        names = {*names, c.get("doc"), title and title[1]}
+    for name in filter(None, names):            # a short name could be part of any random text
+        out.add((name if len(name) >= 8 else f'"{name}"').encode())
     return out | {v.tobytes() for v in vecs if v.any()}
 
 

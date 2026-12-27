@@ -124,9 +124,9 @@ def warn(app):
         print(f"{chr(27) + '[91m' if color else ''}WARNING: {said}{chr(27) + '[0m' if color else ''}")
 
 
-def describe(version, author, standing, binding):
+def describe(version, author, standing, binding, scan=None):
     who = {"ours": "our side", "neither": "both sides or a third party"}.get(author, "THE OTHER SIDE")
-    return f"version {version}, from {who}, {standing}: {'BINDING' if binding else 'not binding'}"
+    return f"version {version}, from {who}, {standing}: {'BINDING' if binding else 'not binding'}{', ' + scan if scan else ''}"
 
 
 def show(r):
@@ -134,7 +134,7 @@ def show(r):
         print("  " + r["message"])
     for c in r["answer"] or []:
         old = "  [OLD DRAFT, NOT CURRENT]" if c["superseded"] else ""
-        paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'])}" if c["standing"] else ""
+        paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'], c['scan'])}" if c["standing"] else ""
         print(f"  {c['text']}{old}\n    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'}){paper}\n    quote:  \"{c['quote'][:200]}\"")
     for d in r["dropped"]:
         print(f"  removed by the citation check: {d['why']}")
@@ -173,9 +173,14 @@ def audit(app, user, code):
 
 def compare(app, user, code, file):
     try:
-        text = read_doc(file.strip('"')).text
+        doc = read_doc(file.strip('"'))
+        text = doc.text
     except Exception as e:                      # a broken PDF can raise anything. The message could hold the file name
         print(f"  cannot read this file: {type(e).__name__}")
+        return
+    if doc.unread:
+        print(f"  {doc.unread}")
+    if not text.strip():
         return
     r = app.compare(user, code, text)
     print("  MATCH: the text that was read then is in this file" if r["match"] else "  NO MATCH")
@@ -286,7 +291,7 @@ class Demo:
             print(f"  Sources, after {time.perf_counter() - start:.1f} s:")
             for x in lines:
                 what = f"document {x['document']}, {x['name']}" if x["kind"] == "matter" else x["name"]
-                how = describe(x["version"], x["author"], x["standing"], x["binding"]) if x["kind"] == "matter" else f"{x['standing']}: {'BINDING' if x['binding'] else 'not binding'}"
+                how = describe(x["version"], x["author"], x["standing"], x["binding"], x["scan"]) if x["kind"] == "matter" else f"{x['standing']}: {'BINDING' if x['binding'] else 'not binding'}"
                 print(f"    {what}: {', '.join(x['clauses'])}. Dated {x['date'] or 'unknown'}, {how}")
             print("  The answer is being written ...")
             shown.set()
@@ -393,7 +398,8 @@ class Demo:
             print(f"  removed: {why}" if why else "  kept")
         else:
             for d in app.papers(self.user, self.matter):
-                print(f"  document {d['number']}: {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'])}")
+                print(f"  document {d['number']}: {d['doc']}\n      dated {d['date'] or 'unknown'}, {describe(d['version'], d['author'], d['standing'], d['binding'], d['scan'])}"
+                      + (f"\n      {d['unread']}" if d["unread"] else ""))
 
 
 def main():

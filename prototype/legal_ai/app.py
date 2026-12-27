@@ -53,9 +53,10 @@ def source_lines(hits):
         name = (c["label"].strip(" []").removesuffix(f", {c['section']}") if law else c["doc"])
         x = out.setdefault((law, c["cap"] if law else name), {
             "kind": c["kind"], "name": name, "document": c.get("doc_no"), "clauses": [], "date": c["eff_from"],
-            "version": c.get("paper_version"), "author": c.get("author"),
+            "version": c.get("paper_version"), "author": c.get("author"), "scan": None,
             "standing": standing(c) if not law else "invented case" if "SYNTHETIC" in name else "law" if name.startswith("Cap.") else "court judgment",
             "binding": binding(c) if not law else name.startswith("Cap.")})
+        x["scan"] = max(filter(None, (x["scan"], c.get("scan"))), key=len, default=None)      # the longer one says that it is uncertain
         where = c["section"] if law else clause_name(c["clause"])
         if where not in x["clauses"]:
             x["clauses"].append(where)
@@ -142,7 +143,8 @@ class App:
                 return False
             return (self.store.try_load(matter, part) or {}).get("made") == made
 
-    def add_matter(self, matter, team, chunks, made=None):
+    def add_matter(self, matter, team, chunks, made=None, unread=()):
+        """`unread` has one line for each paper that could not be read, or not in full: {"doc", "unread": why, ...}."""
         self.intake(matter)
         vecs = self._encode(chunks, self.embedder.encode)
         with self._lock:
@@ -150,10 +152,10 @@ class App:
             self.store.create(matter)
             # Each paper has a number for the log, where its name may not stand. It keeps the number, also if others come or go.
             numbers = (self.store.try_load(matter) or {}).get("numbers", {})
-            for c in chunks:
+            for c in [*chunks, *unread]:
                 numbers.setdefault(c["doc"], len(numbers) + 1)
-            chunks = [{**c, "doc_no": numbers[c["doc"]]} for c in chunks]
-            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version())
+            chunks, unread = ([{**c, "doc_no": numbers[c["doc"]]} for c in cs] for cs in (chunks, unread))
+            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version(), unread=unread)
             self.gate.add_matter(matter, team)
             self._forget(matter)
             self._save()
@@ -199,7 +201,7 @@ class App:
                 m = self.store.load(matter)
                 keep = [i for i, c in enumerate(m["chunks"]) if include_superseded or not c["superseded"]]
                 self._index[key] = CachedIndex([m["chunks"][i] for i in keep], m["vecs"][keep])
-                self._index[key].reader = m["reader"]
+                self._index[key].reader, self._index[key].unread = m["reader"], m["unread"]
             return self._index[key]
 
     def _law_index(self):
@@ -246,12 +248,13 @@ class App:
             except PermissionError:
                 self.audit.append(**self._names(user, matter), outcome="denied")
                 raise
-            first = {}
-            for c in self.store.load(matter)["chunks"]:
+            first, m = {}, self.store.load(matter)
+            for c in [*m["chunks"], *({"kind": "matter", "eff_from": None, **u} for u in m["unread"])]:
                 first.setdefault(c["doc"], c)
+            unread, scan = {u["doc"]: u["unread"] for u in m["unread"]}, {x["name"]: x["scan"] for x in source_lines(m["chunks"])}
             self.audit.append(user=user, matter=matter, outcome="listed")
         return [{"number": c["doc_no"], "doc": d, "version": c.get("paper_version"), "date": c["eff_from"], "author": c.get("author"),
-                 "standing": standing(c), "binding": binding(c)} for d, c in first.items()]
+                 "standing": standing(c), "binding": binding(c), "unread": unread.get(d), "scan": scan.get(d)} for d, c in first.items()]
 
     def retrieve(self, matter, question, top_matter=5, top_authority=3, include_superseded=False):
         def best(index, top, fetch, limit=None):
@@ -340,13 +343,15 @@ class App:
                 team, version = self.gate.users[user]["team"], self.store.blob_sha256(matter)
                 style, styles_used = self._style_for(team, matter, user)
                 session = self._ended[user]
-                reader = self._matter_index(matter, include_superseded).reader
+                index = self._matter_index(matter, include_superseded)
+                reader, unread = index.reader, index.unread
         except PermissionError:
             self.audit.append(**who, outcome="denied")
             raise
+        not_read = [f"{u['doc']}: {u['unread']}. The answer does not take it into account" for u in unread]
         if beyond_the_matter(question, matter):     # the figure of this matter would look like that of the firm
             rec = self.audit.append(**who, outcome="refused", why="beyond the open matter")
-            return {"answer": None, "audit_hash": rec["hash"], "hits": [], "dropped": [], "warnings": [], "message": ONLY_THIS_MATTER[question_language(question)]}
+            return {"answer": None, "audit_hash": rec["hash"], "hits": [], "dropped": [], "warnings": not_read, "message": ONLY_THIS_MATTER[question_language(question)]}
         if show:
             who["request"] = secrets.token_hex(6)       # the same in the record of the sources and in the one of the answer
 
@@ -398,12 +403,12 @@ class App:
                 sources=sources(cited), sealed=sealed, dropped=len(dropped),
                 state={"team": team, "model": self.model, "prompt": PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
                        "reranker": getattr(self.reranker, "model_name", None), "index": version, "law": self._law_sha,
-                       "reader": reader, "old_drafts": include_superseded, "style": [fingerprint("matter", m) for m in styles_used],
+                       "reader": reader, "unread": [u["doc_no"] for u in unread], "old_drafts": include_superseded, "style": [fingerprint("matter", m) for m in styles_used],
                        "answer": fingerprint("answer", str([k["text"] for k in kept]))})
             if not still_ok:
                 raise withheld()
         out = {"answer": kept or None, "audit_hash": rec["hash"], "hits": hits, "dropped": dropped,
-               "warnings": sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
+               "warnings": not_read + sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
         return out if kept else {**out, "message": NO_ANSWER}
 
     def _passage(self, c):
@@ -530,10 +535,11 @@ class App:
 
     def _close_and_erase(self, matter, by):
         papers, style = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style"))
+        names = {x["doc"] for x in [*papers["chunks"], *papers.get("unread", [])]}
         chunks = papers["chunks"] + style["chunks"]
         sealed = self.store.sealed(matter) if matter in self.store.matters() else []
-        needles = erase.traces(chunks, papers["vecs"], sealed, self.store.key_of(matter))
-        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "by": by, "team": self._team(matter), "papers": len({c["doc"] for c in papers["chunks"]}),
+        needles = erase.traces(chunks, papers["vecs"], sealed, self.store.key_of(matter), names)
+        self.gate.withdraw(matter, {"time": time.time(), "finished": False, "run_folder": str(self.root), "by": by, "team": self._team(matter), "papers": len(names),
                                     "passages": len({c["pid"] for c in papers["chunks"]}), "style_notes": len(style["chunks"]), "questions": len(sealed)})
         self._styles.pop(matter, None)
         self._save()                            # from here on it is withdrawn, also if the computer stops now
@@ -548,7 +554,7 @@ class App:
         others = self.store.matters()
         found += [f"in the files of {m}" for m in sorted(others) if any(
             c.get("matter") == matter for part in ("", "style") for c in (self.store.try_load(m, part) or {"chunks": []})["chunks"])]
-        return {"looked": looked, "found": found, "others": len(others), "traces": bool(chunks)}
+        return {"looked": looked, "found": found, "others": len(others), "traces": bool(chunks or names)}
 
     def _certify(self, matter, start, stopped, server, looked, found, others, traces):
         secs = time.perf_counter() - start

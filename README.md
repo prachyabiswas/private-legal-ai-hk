@@ -45,7 +45,7 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Citations | Exact quote, values, laws, cases and clauses checked by code |
 | Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
 | Audit | A signed log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal. Only the risk partner and the partner of the team can open a record. After a restart the program notices if the log was cut, changed or deleted |
-| Quarantine | Invisible text set aside. Scans are read on this computer with RapidOCR, if it is installed |
+| Quarantine | Invisible text set aside. Scans are read on this computer with RapidOCR, in memory only, and marked at each source. A paper or a page that cannot be read stays in the version list as NOT READ, and every answer says so |
 
 ### What is simpler than in the design
 
@@ -75,7 +75,7 @@ python3 demo.py --dataset ../dataset --embedder hash --llm none --fresh
 
 `--fresh` starts from zero. It deletes the demo's own three folders in your home folder: `legal-ai-demo`, `legal-ai-keys` and `legal-ai-backup`. Leave it out, and the demo goes on where it ended.
 
-In this mode the demo only quotes the best matching clause or sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are skipped. To read them too, add `rapidocr onnxruntime` to the install line. No download is needed later. Try these lines in order:
+In this mode the demo only quotes the best matching clause or sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are listed as NOT READ, because reading them needs an OCR tool. Install `rapidocr` and `onnxruntime`, and the next start reads them by itself, also with the network off. Try these lines in order:
 
 ```
 What is the current indemnity cap?

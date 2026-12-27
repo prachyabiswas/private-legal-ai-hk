@@ -98,5 +98,5 @@ def verify(output, sources, laws=()):
             kept.append({"text": they_say(text) if from_other_side(src) else text, "source": c["source"], "chunk": src["id"], "doc": src["doc"], "quote": q,
                          "where": src.get("label", "").strip(" []"), "version": src.get("eff_from"),
                          "superseded": src.get("superseded", False), "standing": standing(src), "binding": binding(src),
-                         "author": src.get("author"), "paper_version": src.get("paper_version")})
+                         "scan": src.get("scan"), "author": src.get("author"), "paper_version": src.get("paper_version")})
     return kept, dropped

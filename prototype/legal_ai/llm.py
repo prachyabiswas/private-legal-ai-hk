@@ -5,6 +5,7 @@ import time
 import urllib.error
 import urllib.request
 from http.client import HTTPException
+from time import sleep
 
 from .ingest import norm, question_language
 from .verify import ABSENT, FOREIGN, WRONG_LANGUAGE
@@ -70,6 +71,37 @@ class PromptTooLong(ValueError):
         super().__init__(f"the prompt and its answer do not fit in {NUM_CTX} tokens")
 
 
+class TooLittleMemory(OSError):
+    """The model server failed twice with HTTP 500. Its own message is left out, because it could hold text of the prompt."""
+    def __init__(self):
+        super().__init__("The model server failed twice (HTTP error 500). That mostly means that this computer has too little free memory: "
+                         "close other programs and ask again")
+
+
+def _chat_request(body, host, timeout):
+    """HTTP 500 mostly means that the model did not fit in the free memory at that moment. So there is one more try."""
+    for last in (False, True):
+        req = urllib.request.Request(f"{host}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if re.search(rb"exceed|too long", e.read(), re.I):
+                raise PromptTooLong() from None
+            if e.code != 500:
+                raise
+            if last:
+                raise TooLittleMemory() from None
+        sleep(5)
+
+
+def load(model=MODEL, host=HOST, timeout=300):
+    """Loads the model with the options of a question, so that the first question does not wait for it. Returns the seconds."""
+    start = time.perf_counter()
+    _chat_request({"model": model, "messages": [], "stream": False, "options": OPTIONS}, host, timeout)
+    return time.perf_counter() - start
+
+
 def post(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
     """One request. Returns Ollama's whole reply, with its counts and times."""
     body = {"model": model, "stream": False, "messages": messages,
@@ -78,14 +110,7 @@ def post(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
             "options": OPTIONS}
     if fmt:
         body["format"] = fmt
-    req = urllib.request.Request(f"{host}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            reply = json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        if re.search(rb"exceed|too long", e.read(), re.I):
-            raise PromptTooLong() from None
-        raise
+    reply = _chat_request(body, host, timeout)
     if reply.get("done_reason") == "length" and reply.get("eval_count", MAX_ANSWER) < MAX_ANSWER:
         raise PromptTooLong()                       # the context was full before the answer was finished
     return reply

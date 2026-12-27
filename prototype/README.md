@@ -29,6 +29,8 @@ python3 tools/run_full_benchmark.py --per-type 2 --skip-scale    # a short trial
 python3 tools/run_full_benchmark.py --concurrency 6              # the full benchmark
 ```
 
+The demo loads the model before the first question and says how long that took.
+
 The first run embeds about 13,000 law passages, and the benchmark adds 200 contracts. That is slow without a GPU. The vectors of the law are cached, so later runs start faster. Those of the matters and the contracts are made again each time, because vectors of client files are never kept.
 
 Each request has a context of 8,192 tokens. A prompt that does not fit is refused with an error and is never cut. With six requests at once, about two thirds of `qwen3.5:4b` fitted on a graphics card with 6 GB, and the rest ran on the processor. `--model qwen3.5:2b` fits fully. With less memory, lower `OLLAMA_NUM_PARALLEL`.
@@ -141,13 +143,14 @@ Links between documents, page images beside a quote, overnight jobs with the eve
 - The checks prove that a quote is real. They do not prove that the sentence around it reads the law correctly. A claim that says the opposite of its quote, such as "No notice is needed", passes.
 - A withdrawal waits up to 5 minutes for the running answers. If one takes longer, or the model server does not confirm that it is empty, the certificate says that the server must be restarted. With Ollama on a laptop, a withdrawal took 11 and 14 seconds, because the model is loaded again.
 - The repair helps when the quote is too short: in a test with ten quotes cut off before the amount, all ten were repaired. It helps less when the small model repeats a date of the question that is not in the quote. Then the claim is lost, and the lawyer sees the sources only.
-- On a laptop with 6 GB of graphics memory, the graphics driver sometimes fails while Ollama loads the model (HTTP error 500). The sources stay on the screen. Ask again.
+- When the computer has too little free memory, Ollama fails to load the model (HTTP error 500). The program waits five seconds and tries once more. If that fails too, the demo says so and the sources stay on the screen. Close other programs and ask again.
 - An answer that is stopped with Ctrl+C is never shown, but the model writes it to the end.
 - A fingerprint in the log cannot be tested without the key in the key folder. A partner can still test a guess with `/compare`, and each try is logged.
 - There is no sign-in: anyone at the keyboard can use `/as partner.ma`. So the limits of `/who` and `/log` are only as good as that sign-in.
 - The log cannot protect itself from someone who controls the key folder too. In a copy that was made by hand, nobody can tell whether later records are missing.
 - `/compare` needs the same version of the text reader. If another one was used then, it says so.
 - Users, teams and conflicts are in one file in the key folder. A real system needs sign-in, and the keys on a separate device with a second one as its backup: here, the key folder exists once, and without it nothing opens.
+- Client text can reach the page file of Windows, and the search for leftovers does not look there. The [main README](../README.md#limits) says what to do.
 - An overwritten file can leave traces on an SSD. This is another reason for a separate key device.
 - The name of a lawyer who worked on a withdrawn matter, and the matters that conflict with it, stay in its line of the withdrawn list. Without them, that lawyer could open the opposing side's matter later.
 - The files of a withdrawn matter are refused by the matter number. The same files under a new number are not recognised.

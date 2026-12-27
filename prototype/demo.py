@@ -30,13 +30,15 @@ import shutil
 import sys
 import threading
 import time
+import urllib.error
 from concurrent.futures import Future
+from http.client import HTTPException
 from pathlib import Path
 
 from legal_ai.app import App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
-from legal_ai.llm import HOST, MODEL, forget, ollama_generate, ollama_repair
+from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_repair
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
 
@@ -113,8 +115,25 @@ def build(a):
     for note in app.audit.notes:
         print(f"Note: {note}")
     warn(app)
+    if a.llm != "none":
+        load_model(a.model, a.host)
     print(f"Ready: {len(app.gate.team_of)} matters ({len(kept)} of them from the run folder), {len(app.authority['chunks'])} law passages, scans read now: {scans}")
     return app
+
+
+def load_model(model, host):
+    """Before the first question. If it does not work, the demo still opens: the sources need no model."""
+    print("Loading the model ...")
+    try:
+        print(f"{model} is loaded, after {load(model, host):.1f} s")
+        return
+    except TooLittleMemory as e:
+        why = str(e)
+    except urllib.error.HTTPError as e:
+        why = f"{model} is not on this computer. Get it with: ollama pull {model}" if e.code == 404 else f"The model server refused to load {model} (HTTP error {e.code})"
+    except (OSError, HTTPException, ValueError):
+        why = f"The model server at {host} does not answer. Start Ollama"
+    print(f"WARNING: {why}. Until it works you see the sources, but no answers")
 
 
 def warn(app):
@@ -336,7 +355,7 @@ class Demo:
         except Exception as e:
             if not shown.is_set():
                 raise
-            print(f"  The model did not answer ({type(e).__name__}). The sources above stay")
+            print(f"  {e if isinstance(e, TooLittleMemory) else f'The model did not answer ({type(e).__name__})'}. The sources above stay")
         else:
             show(r)
             print(f"  {time.perf_counter() - start:.1f} s")

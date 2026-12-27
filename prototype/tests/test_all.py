@@ -27,7 +27,8 @@ from legal_ai.audit import sha
 from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder
 from legal_ai.gate import Withdrawn
 from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm, question_language
-from legal_ai.llm import PromptTooLong, build_messages, forget, ollama_generate, ollama_repair, ollama_repair_text
+from legal_ai import llm
+from legal_ai.llm import PromptTooLong, TooLittleMemory, build_messages, forget, ollama_generate, ollama_repair, ollama_repair_text
 from legal_ai.names import beyond_the_matter, named_cases
 from legal_ai.retrieve import BGEEmbedder, HashEmbedder, detect_chapters
 from legal_ai import seed
@@ -36,7 +37,7 @@ from legal_ai.values import missing
 from legal_ai.verify import verify, wrong_language
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dataset/tools"))
-from run_full_benchmark import Saved, before_and_after, chosen, judge
+from run_full_benchmark import Saved, before_and_after, by_hand, chosen, judge, refuses
 import select_model
 from select_model import pick
 
@@ -2103,15 +2104,66 @@ def ollama():
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             self.server.got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            code, reply = self.server.reply
+            self.server.asked += 1
+            code, reply = self.server.first.pop(0) if self.server.first else self.server.reply
             self.send_response(code); self.end_headers(); self.wfile.write(json.dumps(reply).encode())
 
         def log_message(self, *a): pass
     srv = HTTPServer(("127.0.0.1", 0), Handler)
-    srv.url = f"http://127.0.0.1:{srv.server_port}"
+    srv.url, srv.asked, srv.first = f"http://127.0.0.1:{srv.server_port}", 0, []     # `first`: replies that come before the usual one
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown(); srv.server_close()
+
+
+NO_MEMORY = 500, {"error": "llama runner process has terminated: SECRET text"}
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    """The seconds that llm.py wanted to wait. The test does not wait."""
+    out = []
+    monkeypatch.setattr(llm, "sleep", out.append)
+    return out
+
+
+def test_a_server_that_fails_once_is_asked_again_after_five_seconds(ollama, waits):
+    ollama.first, ollama.reply = [NO_MEMORY], (200, {"message": {"content": '{"claims": []}'}, "done_reason": "stop", "eval_count": 5})
+    assert ollama_generate("q", [{"parent": "text"}], host=ollama.url) == {"claims": []}
+    assert ollama.asked == 2 and waits == [5]
+
+
+def test_a_server_that_always_fails_is_asked_twice_and_the_demo_says_it_is_the_memory(ollama, waits, screen):
+    ollama.reply = NO_MEMORY
+    with pytest.raises(TooLittleMemory) as e:
+        ollama_generate("q", [{"parent": "text"}], host=ollama.url)
+    assert ollama.asked == 2 and waits == [5] and "SECRET" not in str(e.value)
+    screen.generate = lambda q, h, s: ollama_generate(q, h, s, host=ollama.url)
+    out = screen.out(Q)
+    assert "Sources, after" in out and "too little free memory" in out and "The sources above stay" in out
+    assert screen.audit.records()[-1]["error"] == "TooLittleMemory"
+
+
+def test_another_error_of_the_server_is_not_tried_again(ollama, waits):
+    ollama.reply = 404, {"error": "model not found"}
+    with pytest.raises(OSError):
+        ollama_generate("q", [{"parent": "text"}], host=ollama.url)
+    assert ollama.asked == 1 and not waits
+
+
+def test_the_demo_loads_the_model_before_the_first_question(ollama, waits, capsys):
+    ollama.first, ollama.reply = [NO_MEMORY], (200, {"message": {"content": ""}, "done_reason": "load"})
+    demo.load_model("some-model", ollama.url)
+    assert re.search(r"some-model is loaded, after \d+\.\d s", capsys.readouterr().out)
+    assert ollama.got["messages"] == [] and ollama.got["options"] == llm.OPTIONS and ollama.asked == 2       # as a question loads it, or it is loaded twice
+    ollama.reply = NO_MEMORY
+    demo.load_model("some-model", ollama.url)
+    assert "too little free memory" in capsys.readouterr().out
+    ollama.reply = 404, {"error": "model not found"}
+    demo.load_model("some-model", ollama.url)
+    assert "some-model is not on this computer" in capsys.readouterr().out
+    demo.load_model("some-model", "http://127.0.0.1:9")
+    assert "does not answer" in capsys.readouterr().out
 
 
 def test_model_settings_match_the_chosen_model(ollama):
@@ -2397,6 +2449,36 @@ def test_a_quote_in_another_language_does_not_make_the_answer_wrong():
     row = {"gold": "八千八百萬", "gold_fuzzy_source": False, "forbidden": [], "expect": "answer", "lang": "zh"}
     said = '買賣價款為港幣八千八百萬元。 "The Buyer shall pay HK$88,000,000 to the Sellers on the date of Completion."'
     assert judge(row, said, False, norm)["pass"]
+
+
+@pytest.mark.parametrize("text,refusal", [
+    ("There is no mention of an escrow agent.", True), ("The escrow agent is not explicitly stated in the context.", True), ("The memo does not identify the escrow agent.", True),
+    ("The name cannot be determined.", True), ("文件並無提及託管代理人。", True), ("協議沒有說明託管代理人是誰。", True), ("託管代理人未列明。", True),
+    ("The escrow agent is Harbour Trust Limited.", False), ("託管代理人是海港信託有限公司。", False)])
+def test_the_benchmark_knows_a_refusal_when_it_reads_one(text, refusal):
+    assert refuses({"gold": None, "gold_fuzzy_source": False}, text, norm) is refusal
+
+
+def test_an_answer_with_the_wanted_fact_is_never_a_refusal_and_one_rule_counts_for_all_setups():
+    row = {"gold": "214", "gold_fuzzy_source": False, "forbidden": [], "expect": "answer", "lang": "en"}
+    assert not refuses(row, "The exact date is not explicitly stated, but it employs 214 people.", norm)
+    asked = {**row, "gold": None, "expect": "not_found"}
+    claim = {"text": "There is no mention of an escrow agent.", "quote": "14. Governing law. This Agreement is governed by the laws of Hong Kong."}
+    assert [j["pass"] for _, j in before_and_after(asked, {"answer": [claim]}, norm)] == [True, True]
+    named = {**claim, "text": "The escrow agent is Harbour Trust."}
+    assert [j["pass"] for _, j in before_and_after(asked, {"answer": [named]}, norm)] == [False, False]
+    assert not refuses(asked, 'The clause says "the escrow agent does not exist until Completion".', norm)      # only a quote says so
+
+
+def test_questions_without_an_answer_are_written_out_for_reading_by_hand():
+    row = {"id": "Q35", "type": "fake_authority", "expect": "not_found", "question": "What did Re Ghost hold?",
+           "system": {"pass": True, "answer": []}, "plain": {"pass": True, "answer": "It held X.\n\nBut I cannot find it."}, "alone": {"pass": False, "answer": "The court held Y."}}
+    text = by_hand([row, {**row, "id": "Q01", "expect": "answer"}])
+    assert "Q35" in text and "Q01" not in text and "It held X." in text and "But I cannot find it." in text and "The court held Y." in text
+    assert text.index("This system") < text.index("Plain RAG") < text.index("LLM alone") and "no source" in text.lower()
+    said = {**row, "system": {"pass": False, "answer": [{"text": "The case held Z.", "quote": "some words"}]}}
+    assert "The case held Z." in by_hand([said]) and "some words" in by_hand([said])
+    assert "did not fit" in by_hand([{k: v for k, v in row.items() if k != "alone"} | {"too_long": ["alone"]}])
 
 
 def test_the_benchmark_scores_the_same_run_before_and_after_the_repair():

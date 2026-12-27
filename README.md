@@ -183,6 +183,7 @@ docs/          the design note and the architecture picture
 
 - The checks prove that a quote is real, not that the answer reads the law correctly. A lawyer decides.
 - The prototype keeps its keys and the access of the lawyers in files of one folder. A real system needs sign-in, a database and a separate key device.
+- **Client text can reach the page file.** Windows can write parts of the memory to its page file, and with them client text. Our search for leftovers after a withdrawal does not look there. On the server of the firm, swap stays off, or it is encrypted with a key that is new at every start. On a Windows laptop, run `fsutil behavior set encryptpagingfile 1` as administrator and restart.
 - The three judgments are invented. There are no real ones, so real case law is not tested.
 - The contracts are American. They add volume and realistic drafting, not Hong Kong law.
 - 10 of the 48 contract questions already show the answer in the contract's title. They test search, not reading.

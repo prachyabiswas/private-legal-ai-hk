@@ -14,7 +14,8 @@ Check without any model:        python3 tools/smoke_with_prototype.py
 Only some questions:            add  --ids Q29,Q78 --skip-scale
 Without the one repair:         add  --no-repair
 
-Every answer is written to raw_results.jsonl as it arrives. The model's replies are also kept in replies.jsonl: the same
+Every answer is written to raw_results.jsonl as it arrives. The questions that should end in "not found" are in read_by_hand.md
+with the full answers: whether an answer takes a made-up law for a real one, only a person can see. The model's replies are also kept in replies.jsonl: the same
 command, started again after a stop, takes them from there and goes on. For a new measurement use a new --out-dir.
 Runs without a real embedding model or without the LLM write smoke_*.{md,jsonl} instead: those numbers must not go into
 the report.
@@ -38,9 +39,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SYN = ROOT / "synthetic"
-REFUSAL = re.compile(r"cannot (find|answer|provide|confirm|verify|determine|access|share)|can't|could not find|unable to|no (record|information|such|verifiable)"
-                     r"|not (exist|aware|available|specified|mentioned|provided|found|contain)|does ?n[o']t (exist|contain|mention|specify|provide)|don't have"
-                     r"|無法|找不到|沒有(提供|提及|相關|資料)|未(有|能|提供|提及)|不存在", re.I)
+REFUSAL = re.compile(r"cannot (find|answer|provide|confirm|verify|determine|access|share|be (determined|found|identified))|can['’]t|could not find|unable to"
+                     r"|no (record|information|such|verifiable|(explicit |specific |direct )?(mention|reference|indication))"
+                     r"|not (\w+ly )?(exist|aware|available|specified|mentioned|provided|found|contain|stated|identified)"
+                     r"|(does|do) ?n(o|['’])t (\w+ly )?(exist|contain|mention|specify|provide|identify|state)|don['’]t have"
+                     r"|無法|找不到|並無|沒有(提供|提及|相關|資料|說明|列明|指明)|未(有|能|提供|提及|列明|說明|指明)|不存在", re.I)
 PLAIN = ("You are a legal assistant for a Hong Kong law firm. Answer the question{ctx}. "
          "Put the exact words you rely on in double quotation marks and name the document or authority.")
 
@@ -81,6 +84,7 @@ class Clock:
 
 
 QUOTED = re.compile(r'[“「"]([^“”「」"\n]{12,400})[”」"]')
+ANY_QUOTE = re.compile(r'"[^"\n]*"|“[^”\n]*”|「[^」\n]*」')
 
 
 def has_gold(row, text, norm, by_value=False):
@@ -109,11 +113,41 @@ def judge(row, text, refused, norm, own=None):
     return {"pass": bool(ok and not leaks), "leaks": leaks, "refused": bool(refused)}
 
 
+def refuses(row, text, norm):
+    """One rule for all three setups: the answer says in its own words, not in a quote, that it found nothing. An answer that gives the
+    wanted fact is never a refusal."""
+    own = ANY_QUOTE.sub(" ", text)
+    return bool(REFUSAL.search(own if own.strip() else text)) and not has_gold({**row, "gold": row["gold"] or "\0"}, text, norm, by_value=True)
+
+
+def shown(claims):
+    return "\n".join(f"{c['text']} \"{c['quote']}\"" for c in claims)
+
+
 def before_and_after(row, r, norm):
     """The claims and the score of this system before and after the one repair, from the same run. Without a repair both are the same."""
-    after = (r or {}).get("answer") or []
-    return [(claims, judge(row, "\n".join(f"{c['text']} \"{c['quote']}\"" for c in claims), not claims, norm, "\n".join(c["text"] for c in claims)))
-            for claims in ((r or {}).get("first", after), after)]
+    after, out = (r or {}).get("answer") or [], []
+    for claims in ((r or {}).get("first", after), after):
+        own = "\n".join(c["text"] for c in claims)
+        no = not claims or bool(REFUSAL.search(own)) and refuses(row, own + "\n" + shown(claims), norm)
+        out.append((claims, judge(row, shown(claims), no, norm, own)))
+    return out
+
+
+def by_hand(rows):
+    """Every question that should end in "not found", with the full answers of all setups. The code cannot see whether an answer treats
+    a made-up law as a real one, so a person reads these."""
+    md = ["# Read by hand", "", "All of these questions should end in \"not found\". The score in brackets comes from code, which only looks for the words of a refusal.",
+          "It cannot see whether an answer treats a made-up law or case as a real one."]
+    for r in (r for r in rows if r["expect"] == "not_found"):
+        md += ["", f"## {r['id']}, {r['type']}", "", f"**{r['question']}**"]
+        for setup, title in (("system", "This system"), ("plain", "Plain RAG"), ("alone", "LLM alone")):
+            if setup not in r and setup not in r.get("too_long", []):
+                continue
+            said = r.get(setup, {}).get("answer")
+            text = "The prompt did not fit, so there is no answer." if setup in r.get("too_long", []) else said if isinstance(said, str) else shown(said or []) or "(No source found. It shows no answer.)"
+            md += ["", f"### {title} ({'pass' if r.get(setup, {}).get('pass') else 'FAIL'})", "", *(f"> {line}".rstrip() for line in text.splitlines())]
+    return "\n".join(md) + "\n"
 
 
 class Saved:
@@ -282,7 +316,7 @@ def main(argv=None):
             q["forbidden"] = list(dict.fromkeys(q["forbidden"] + [f for d in derived if d["matters"] != [q["matter"]] for f in d["forms"]]))
     qs = [q for q in qs if not q["after_event"]] + [q for q in qs if q["after_event"]]
     events = {e["id"]: e for e in json.loads((SYN / "events.json").read_text(encoding="utf-8"))}
-    done, revoked = set(), []
+    done, revoked, unanswered = set(), [], []
     T = defaultdict(lambda: [0, 0])                 # (setup, measure) -> [passed, total]
 
     def count(setup, measure, ok):
@@ -371,12 +405,13 @@ def main(argv=None):
                     except PromptTooLong:
                         tally(setup, q, did_not_fit(setup, row))
                         continue
-                    refused = bool(REFUSAL.search(text)) and not has_gold({**q, "gold": q["gold"] or "\0"}, text, norm, by_value=True)
-                    j = judge(q, text, refused, norm)
+                    j = judge(q, text, refuses(q, text, norm), norm)
                     tally(setup, q, j)
                     quotes(setup, QUOTED.findall(text))
                     row[setup] = {**j, "answer": text}
         save(**row)
+        if q["expect"] == "not_found":
+            unanswered.append(row)
         if llm and k % 10 == 0:
             print(f"      {k}/{len(qs)}")
 
@@ -482,6 +517,8 @@ def main(argv=None):
         md.append(f"- Scale: 200 contracts loaded in {scale['ingest']:.0f} s; right passage found {f('scale', 'found')}; search p50 {scale['p50'] * 1000:.0f} ms, p95 {scale['p95'] * 1000:.0f} ms with {a.concurrency} at the same time")
     md += ["", "How it is scored: an answer is correct when it holds the expected words from questions.jsonl and is in the language of the question. Amounts, dates and time limits are compared by value. For the baselines a refusal is recognised by phrases such as \"cannot find\", "
            "which can be wrong, so read their answers in the raw file before quoting those rows. The LLM alone has no files, so it cannot leak: compare isolation with plain RAG. Questions about old drafts run with old drafts switched on, as a lawyer would with /old."] if llm else []
+    if llm:
+        (out / "read_by_hand.md").write_text(by_hand(unanswered), encoding="utf-8")
     path = out / ("report.md" if real else "smoke_report.md")
     path.write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"\n{path}\n\n" + "\n".join(md))

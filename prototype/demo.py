@@ -191,7 +191,11 @@ def cards(r):
 
 def source_of(c):
     paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'], c['scan'])}" if c["standing"] else ""
-    return f"    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'}){paper}\n    quote:  \"{c['quote'][:200]}\""
+    return f"    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'}){paper}\n    quote:  \"{c['quote'][:200]}{' [...]' if len(c['quote']) > 200 else ''}\""
+
+
+def passages(n):
+    return f"{n} passage{' was' if n == 1 else 's were'} read"
 
 
 def show_note(r):
@@ -206,7 +210,7 @@ def show_note(r):
             marks = "".join(f"  [{m}]" for m in (c["scan"], "warning: this paper holds invisible text or an order to the AI" if c["flagged"] else None) if m)
             print(f"\n  {n}. {names.get('date', 'Date')}: {c['date']}\n     {names['event']}: {c['text']}\n     {names.get('paper', 'Paper')}: {c['where'].removeprefix('Document: ')}{marks}")
         return
-    print(f"  {note['read']} passages were read, and {note['left']} did not fit")
+    print(f"  {passages(note['read'])}, and {note['left']} did not fit")
     for row in sorted({c["row"] for c in lines}) or [0]:
         for key, heading in note["parts"]:
             here = [c for c in lines if (c["row"], c["part"]) == (row, key)]

@@ -3892,3 +3892,23 @@ def test_the_model_server_must_run_on_this_computer(world, ollama, monkeypatch):
     monkeypatch.setenv("http_proxy", "http://192.0.2.1:9"); monkeypatch.setenv("no_proxy", "")
     ollama.reply = 200, {"done_reason": "load"}
     assert llm.load(host=ollama.url) < 5                                    # a proxy of the computer never gets a prompt
+
+
+# ---- what the real model showed in the jobs ------------------------------------------------------------------------------
+def test_a_line_without_source_and_quote_is_an_empty_part_and_no_wrong_citation(whole, monkeypatch, capsys):
+    empty = {"text": "無相關陳述。", "source": "", "quote": " "}
+    asked = told(whole, monkeypatch, lambda request: {"clause": [line("第9.2條設有上限。", *find_hit(request, "HK$41,250,000"))], "risk": [empty], "recommendation": [empty]})
+    r = whole.ask("amy.wong", "M-2025-014", "第9.2條", job="risk")
+    assert len(asked) == 1 and [c["part"] for c in r["answer"]] == ["clause"] and not r["dropped"]         # no repair, and nothing was removed
+    asked = told(whole, monkeypatch, lambda request: {"clause": [{**empty, "source": "S1"}]})
+    r = whole.ask("amy.wong", "M-2025-014", "第9.2條", job="risk")
+    assert len(asked) == 2 and not r["answer"]                              # a source without a quote is still a wrong citation
+
+
+def test_the_screen_counts_one_passage():
+    assert demo.passages(1) == "1 passage was read" and demo.passages(2) == "2 passages were read"
+
+
+def test_a_long_quote_is_cut_on_the_screen_with_a_mark():
+    c = {"where": "Document: a", "doc": "a", "version": "2025-01-01", "standing": None, "quote": "word " * 60}
+    assert '[...]"' in demo.source_of(c) and len(demo.source_of(c)) < 300 and "[...]" not in demo.source_of({**c, "quote": "x" * 200})

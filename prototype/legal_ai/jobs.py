@@ -209,12 +209,14 @@ class Request:
 
 # ---- the check -----------------------------------------------------------------------------------------------------------
 def _lines(reply, form):
+    """(row, part, line). A line without a source and a quote says that there is nothing to say: that is an empty part."""
     rows = reply.get("rows") if isinstance(reply, dict) and form.job == "issues" else [reply]
     for n, row in enumerate((rows if isinstance(rows, list) else [])[:ROWS]):
         for key, _ in form.parts:
             found = row.get(key) if isinstance(row, dict) else None
             for x in (found if isinstance(found, list) else [])[:MOST]:
-                yield n, key, x
+                if not isinstance(x, dict) or any(str(x.get(k) or "").strip() for k in ("source", "quote")):
+                    yield n, key, x
 
 
 def check(reply, form, hits, laws=()):

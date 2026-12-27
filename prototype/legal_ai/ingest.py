@@ -330,11 +330,12 @@ def make_authority_chunks(doc_id, text, cap=None):
     chunks = []
     for si, (where, block) in enumerate(_statute_blocks(body.splitlines())):
         label = f"[Cap. {cap}, {where}] " if cap else f"[{doc_id}, {where}] "
+        heading = next((m.group(2) for line in block.splitlines() if (m := SEC_HEAD_RE.match(line.strip()))), "") if where.startswith("s. ") else ""
         for pi, parent in enumerate(split(norm(block), 3000, 300)):
             pid = f"PUBLIC-{doc_id}-s{si}p{pi}"
             for ci, child in enumerate(split(parent, 500, 100)):
                 chunks.append(_chunk(f"{pid}c{ci}", pid, "PUBLIC", doc_id, "authority", label, child, parent,
-                                     version, False, cap=cap, section=where))
+                                     version, False, cap=cap, section=where, heading=norm(heading)))
     return chunks
 
 

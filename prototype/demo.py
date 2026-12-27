@@ -155,6 +155,11 @@ def describe(version, author, standing, binding, scan=None):
 def show(r):
     if not r["answer"]:
         print("  " + r["message"])
+    if near := r.get("nearby"):
+        print("  Law that may fit, not used for an answer:")
+        for n in near:
+            print(f"    Cap. {n['cap']}, {n['section']}: {n['heading']}")
+        print("  Name the section in your question, or ask with /advice.")
     for c in r["answer"] or []:
         old = "  [OLD DRAFT, NOT CURRENT]" if c["superseded"] else ""
         paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'], c['scan'])}" if c["standing"] else ""
@@ -189,6 +194,8 @@ def audit(app, user, code):
         what = s["chunk"] if s["kind"] == "authority" else f"document {s['document']}, {clause_name(s['clause'])}{' (' + s['name'] + ')' if 'name' in s else ''}"
         what += f", named by {s['named_by']}" if s.get("named_by") else ""
         print(f"    {'cited ' if s['cited'] else 'read  '}{what}, dated {s['version'] or 'unknown'}, fingerprint {s['fp'][:12]}: {s['check']}")
+    if r.get("nearby"):
+        print(f"  no answer. Shown as law that may fit: {'; '.join(r['nearby'])}")
     if "q" in r:
         print(f"  question: fingerprint {r['q'][:12]}")
     if r.get("sealed") and r["matter_revoked"]:

@@ -9,6 +9,7 @@ import time
 from collections import Counter
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
+from itertools import zip_longest
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +18,7 @@ from . import erase, links, practice_pack
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
-from .ingest import CITE_RE, make_chunks, norm, question_language
+from .ingest import CITE_RE, lang_of, make_chunks, norm, question_language
 from .practice_pack import NoteRefused, problems, rules
 from .names import beyond_the_matter, named_cases, not_held, sections
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
@@ -379,16 +380,35 @@ class App:
         most, room = 3 * top_matter, 1500 * top_matter      # as much text as `top_matter` full passages: a clause is often short
         index = self._matter_index(matter, include_superseded)
         hits = links.follow(fill(best(index, most, max(20, most)), top_matter, room, most), index.named, index.first, room, most)
-        law, named = self._law_index(), detect_authorities(question)
-        if not CITE_RE.search(norm(question)):      # with a number, only the number counts: a real name may stand in front of an invented one
-            named |= named_cases(question, self._cases)
-        named = sorted(named)
+        law, named = self._law_index(), self._named_law(question)
         if not named:
             return hits + best(law[None], top_authority, 12, getattr(self.embedder, "law_limit", None))
         # Only the chapters and cases named in the question. One that we do not hold gives nothing, so the system
         # refuses instead of answering from an unrelated ordinance or case. Several of them take turns.
         per_cap = [best(law[c], top_authority, 12) for c in named if c in law]
         return hits + [h for rank in zip(*(p + [None] * (top_authority - len(p)) for p in per_cap)) for h in rank if h][:max(top_authority, len(per_cap))]
+
+    def _named_law(self, question):
+        """The chapters and cases that a question names, also those that we do not hold."""
+        named = detect_authorities(question)
+        if not CITE_RE.search(norm(question)):      # with a number, only the number counts: a real name may stand in front of an invented one
+            named |= named_cases(question, self._cases)
+        return sorted(named)
+
+    def nearby(self, question, hits, top=5):
+        """The next sections by rank that the model did not get, also those below the limit. Only the lawyer sees them, when there is
+        no answer: {"cap", "section", "heading"} of each, with the heading in the language of the question."""
+        law, lang = self._law_index(), question_language(question)
+        seen, out = {(c["cap"], c["section"]) for c in hits if c["kind"] == "authority"}, []
+        indexes = [law[c] for c in self._named_law(question) if c in law] or [law[None]]
+        ranked = [search_cached(question, index, self.embedder, 60) for index in indexes]
+        for c in (c for rank in zip_longest(*ranked) for c in rank if c):
+            place = c["cap"], c["section"]
+            if c.get("heading") and place not in seen and len(out) < top:
+                seen.add(place)
+                same = (x["heading"] for x in law[c["cap"]].chunks if x["section"] == c["section"] and x.get("heading") and lang_of(x["heading"]) == lang)
+                out.append({"cap": c["cap"], "section": c["section"], "heading": next(same, c["heading"])})
+        return out
 
     def check(self, user, matter, text, quote):
         """Puts one claim through the citation check, against every passage that holds the quote. None if it passes, or the reason."""
@@ -506,7 +526,8 @@ class App:
             first, removed, repair = kept, len(dropped), {"repairs": 0}
             failed = to_repair(kept, dropped, question_language(question))
             # a refusal is the right answer to a question about a law that we do not hold
-            if failed and self.repair and not not_held(question, self._sections, self._cases, [c["parent"] for c in hits if c["kind"] != "authority"]):
+            unheld = (failed or not kept) and not_held(question, self._sections, self._cases, [c["parent"] for c in hits if c["kind"] != "authority"])
+            if failed and self.repair and not unheld:
                 start = time.perf_counter()
                 try:                            # access is checked again before it starts
                     go_on, reply = at_the_model(lambda: self.repair(question, hits, style, reply, failed))
@@ -517,6 +538,7 @@ class App:
                 except Exception as e:          # it does not fit, or the model is down: the first answer stays as it is
                     repair["repair_error"] = type(e).__name__
                 repair.update(repairs=1 if go_on else 0, repair_seconds=round(time.perf_counter() - start, 2))
+            nearby = self.nearby(question, hits) if go_on and not kept and not unheld else []
         except Stopped:
             self.audit.append(**who, outcome="stopped")
             raise
@@ -536,6 +558,7 @@ class App:
             sealed = self.store.seal(matter, {"question": question, "answer": [{x: k[x] for x in ("text", "where", "quote")} for k in kept]}) if still_ok else None
             rec = self.audit.append(
                 **who, outcome="withheld" if not still_ok else "answered" if kept else "refused",
+                **({"nearby": [f"Cap. {n['cap']}, {n['section']}" for n in nearby]} if nearby and still_ok else {}),
                 sources=sources(cited), sealed=sealed, **repair, claims={"removed": removed, "repaired": removed - len(dropped), "lost": len(dropped)},
                 state={"team": team, "model": self.model, "prompt": PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
                        "reranker": getattr(self.reranker, "model_name", None), "index": version, "law": self._law_sha,
@@ -548,7 +571,7 @@ class App:
                "warnings": not_read + sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
         if repair["repairs"]:
             out |= {"first": first, "repair": {**rec["claims"], "seconds": repair["repair_seconds"]}}
-        return out if kept else {**out, "message": NO_ANSWER}
+        return out if kept else {**out, "message": NO_ANSWER, **({"nearby": nearby} if nearby else {})}
 
     def _passage(self, c):
         """The fingerprint of a passage, without our label: it holds the name of the paper, and the firm may have renamed its file."""

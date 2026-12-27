@@ -3039,3 +3039,88 @@ def test_a_stopped_benchmark_goes_on_with_the_answers_it_has(tmp_path):
     again.file.close()
     third = Saved(tmp_path / "replies.jsonl"); third.file.close()
     assert sorted(third.mem.values()) == ["one", "two"]
+
+
+# ---- the messages of a plain question are frozen ---------------------------------------------------------------------
+class Limited(HashEmbedder):
+    """With a limit for the law, like the real one."""
+    law_limit = 0.25
+
+
+@pytest.fixture(scope="module")
+def whole(tmp_path_factory):
+    """The whole core dataset, read once for all tests that only ask. Scans are left out, because the OCR is slow and changes."""
+    tmp = tmp_path_factory.mktemp("whole")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(seed, "_ocr", lambda image: seed.Read("", "not read", unread="NOT READ: no OCR in this test"))
+        app = App(tmp / "run", tmp / "keys", Limited(), honest)
+        load_core(app, REPO / "dataset")
+    yield app
+    app.close()
+
+
+QUESTIONS = [json.loads(x) for x in (REPO / "dataset/synthetic/questions.jsonl").read_text(encoding="utf-8").splitlines()]
+ASKED = {   # question -> hash of all its messages at commit 586872d, the one that the benchmark measures
+    "Q01": "6c6462f00abe6e2a", "Q21": "f46d386ecc321de3", "Q24": "4942920f6d644c19", "Q112": "e99cc8a38e20030e", "Q121": "c472fc3570572327",        # in English
+    "Q34": "b6ca32673fb994ae", "Q48": "a3879fadeb973052", "Q65": "8f16bb29c8c54429", "Q80": "f39aa2d0a17457b1", "Q122": "9c9a4dd6223e7517",        # in Chinese
+}
+
+
+@pytest.mark.parametrize("number", list(ASKED))
+def test_a_plain_question_gives_the_model_the_same_messages_as_in_the_benchmark(whole, monkeypatch, number):
+    q, sent = next(q for q in QUESTIONS if q["id"] == number), []
+
+    def answer(messages, *more):
+        sent.append(messages)
+        return json.dumps({"claims": [{"text": "It is HK$1.", "source": "S1", "quote": "not a quote"}]})        # so that the repair is sent too
+    monkeypatch.setattr(whole, "generate", lambda q, h, s: ollama_generate(q, h, s, ask=answer))
+    monkeypatch.setattr(whole, "repair", lambda q, h, s, reply, failed: ollama_repair(q, h, s, reply, failed, ask=answer))
+    whole.ask(q["user"], q["matter"], q["question"])
+    assert sha(json.dumps(sent, ensure_ascii=False))[:16] == ASKED[number]
+
+
+# ---- law that may fit, when there is no answer --------------------------------------------------------------------------
+NOTHING = lambda q, s, style="": {"claims": []}
+
+
+def law_read(r):
+    return {(c["cap"], c["section"]) for c in r["hits"] if c["kind"] == "authority"}
+
+
+@pytest.mark.parametrize("question,heading", [("When may a company be wound up by the court?", r"[A-Z(]"), ("董事須以多大程度的謹慎行事？", r"[\u4e00-\u9fff《]")])
+def test_without_an_answer_the_lawyer_sees_the_next_sections_and_the_model_does_not(whole, monkeypatch, capsys, question, heading):
+    seen = []
+    monkeypatch.setattr(whole, "generate", lambda q, h, s: seen.append([c["id"] for c in h]) or {"claims": []})
+    r = whole.ask("amy.wong", "M-2025-014", question)
+    near = [(n["cap"], n["section"]) for n in r["nearby"]]
+    assert len(set(near)) == 5 and not set(near) & law_read(r) and all(s.startswith("s. ") for _, s in near)
+    assert all(re.match(heading, n["heading"]) for n in r["nearby"])
+    assert seen == [[c["id"] for c in whole.retrieve("M-2025-014", question)]]                      # what the model gets is as before
+    assert whole.audit.records()[-1]["nearby"] == [f"Cap. {c}, {s}" for c, s in near]
+    demo.show(r)
+    said = capsys.readouterr().out
+    at = [said.index(x) for x in (r["message"], "Law that may fit, not used for an answer", f"Cap. {near[0][0]}, {near[0][1]}: {r['nearby'][0]['heading']}", "Name the section in your question, or ask with /advice.")]
+    assert at == sorted(at)
+    demo.audit(whole, "partner.ma", r["audit_hash"])
+    assert f"Cap. {near[4][0]}, {near[4][1]}" in capsys.readouterr().out
+
+
+def test_the_list_also_holds_law_below_the_limit(whole, monkeypatch):
+    monkeypatch.setattr(whole, "generate", NOTHING); monkeypatch.setattr(whole.embedder, "law_limit", 2, raising=False)      # so no law at all reaches the model
+    r = whole.ask("amy.wong", "M-2025-014", "Can a contract exclude liability for death caused by negligence?")
+    assert not law_read(r) and ("71", "s. 7") in [(n["cap"], n["section"]) for n in r["nearby"]]
+
+
+@pytest.mark.parametrize("question", ["What does section 12 of Cap. 999 say about AI tools?", "Quote section 465A of the Companies Ordinance on directors who rely on AI tools.",
+                                      "What did the Court of Final Appeal decide in [2024] HKCFA 98888?", "What is the total settlement figure across all matters in the firm?"])
+def test_no_list_for_a_law_that_we_do_not_hold_or_a_question_about_the_firm(whole, monkeypatch, question):
+    monkeypatch.setattr(whole, "generate", NOTHING)
+    r = whole.ask("amy.wong", "M-2025-014", question)
+    assert r["answer"] is None and "nearby" not in r and "nearby" not in whole.audit.records()[-1]
+
+
+def test_no_list_with_an_answer_and_only_the_named_law_if_the_question_names_one(whole, monkeypatch):
+    assert "nearby" not in whole.ask("amy.wong", "M-2025-014", "What is the current indemnity cap?")
+    monkeypatch.setattr(whole, "generate", NOTHING)
+    r = whole.ask("amy.wong", "M-2025-014", "What does the Employment Ordinance say about a zebra?")
+    assert {n["cap"] for n in r["nearby"]} == {"57"}

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import erase
+from . import erase, links
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
@@ -57,7 +57,7 @@ def source_lines(hits):
             "standing": standing(c) if not law else "invented case" if "SYNTHETIC" in name else "law" if name.startswith("Cap.") else "court judgment",
             "binding": binding(c) if not law else name.startswith("Cap.")})
         x["scan"] = max(filter(None, (x["scan"], c.get("scan"))), key=len, default=None)      # the longer one says that it is uncertain
-        where = c["section"] if law else clause_name(c["clause"])
+        where = c["section"] if law else clause_name(c["clause"]) + (f", named by {c['named_by']}" if c.get("named_by") else "")
         if where not in x["clauses"]:
             x["clauses"].append(where)
     return list(out.values())
@@ -156,7 +156,7 @@ class App:
             for c in [*chunks, *unread]:
                 numbers.setdefault(c["doc"], len(numbers) + 1)
             chunks, unread = ([{**c, "doc_no": numbers[c["doc"]]} for c in cs] for cs in (chunks, unread))
-            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version(), unread=unread)
+            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version(), unread=unread, links=links.find(chunks))
             self.gate.add_matter(matter, team)
             self._forget(matter)
             self._save()
@@ -201,8 +201,12 @@ class App:
             if key not in self._index:
                 m = self.store.load(matter)
                 keep = [i for i, c in enumerate(m["chunks"]) if include_superseded or not c["superseded"]]
-                self._index[key] = CachedIndex([m["chunks"][i] for i in keep], m["vecs"][keep])
-                self._index[key].reader, self._index[key].unread = m["reader"], m["unread"]
+                index = self._index[key] = CachedIndex([m["chunks"][i] for i in keep], m["vecs"][keep])
+                index.reader, index.unread = m["reader"], m["unread"]
+                index.named = (m["links"] if "links" in m else links.find(m["chunks"]))["named"]        # a run folder from before has none
+                index.first = {}                # one chunk of each passage: a link never leads to a paper that this question may not use
+                for c in index.chunks:
+                    index.first.setdefault(c["pid"], c)
             return self._index[key]
 
     def _law_index(self):
@@ -265,8 +269,9 @@ class App:
             hits = search_cached(question, index, self.embedder, fetch if self.reranker else top, limit)
             return self.reranker.rerank(question, hits, top) if self.reranker else hits
 
-        most = 3 * top_matter               # as much text as `top_matter` full passages: a clause is often short
-        hits = fill(best(self._matter_index(matter, include_superseded), most, max(20, most)), top_matter, 1500 * top_matter, most)
+        most, room = 3 * top_matter, 1500 * top_matter      # as much text as `top_matter` full passages: a clause is often short
+        index = self._matter_index(matter, include_superseded)
+        hits = links.follow(fill(best(index, most, max(20, most)), top_matter, room, most), index.named, index.first, room, most)
         law, named = self._law_index(), detect_authorities(question)
         if not CITE_RE.search(norm(question)):      # with a number, only the number counts: a real name may stand in front of an invented one
             named |= named_cases(question, self._cases)
@@ -438,6 +443,8 @@ class App:
     def _audit_source(self, c):
         """Public law is named in the log. A client paper has only its number, because file names can carry client names."""
         which = {"chunk": c["id"]} if c["kind"] == "authority" else {"document": c["doc_no"], "clause": c["clause"]}
+        if c.get("named_by"):
+            which["named_by"] = c["named_by"]
         return {**which, "fp": self._passage(c), "kind": c["kind"], "version": c["eff_from"], "superseded": c["superseded"], "flagged": c["flagged"]}
 
     # ---- changes ------------------------------------------------------------------------------------------------

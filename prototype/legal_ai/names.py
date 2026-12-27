@@ -35,17 +35,23 @@ def without_names(text):
     return text
 
 
+def place_numbers(m):
+    """(kind, [(number, sub-numbers)]) of one match of PLACE_RE."""
+    if m["word"]:
+        word = m["word"].lower()
+        kind, listed = "Pt" if word.startswith("part") else _KIND[word[:2]], m["list"]
+    else:
+        kind, listed = ("Sch", m["sch"]) if m["sch"] else ({"條": "條", "部": "Pt"}.get(m["unit"], "para"), m["zh"] + (m["sub"] or ""))
+    return kind, [(n[1].upper() if n[1][0].isdigit() else str(chinese_int(n[1])), re.findall(r"\(\w+\)", n[2])) for n in re.finditer(
+        r"(?<![\w(])(\d+(?:\.\d+)*[A-Za-z]{0,3}|[一二三四五六七八九十百]+)((?:\(\w+\))*)", re.sub(r"[及和或至、第]", " ", listed))]
+
+
 def _places(text):
     """(kind, number, sub-numbers, words) of every section, clause, article, paragraph, schedule and part."""
     for m in PLACE_RE.finditer(text):
-        if m["word"]:
-            word = m["word"].lower()
-            kind, listed = "Pt" if word.startswith("part") else _KIND[word[:2]], m["list"]
-        else:
-            kind, listed = ("Sch", m["sch"]) if m["sch"] else ({"條": "條", "部": "Pt"}.get(m["unit"], "para"), m["zh"] + (m["sub"] or ""))
-        for n in re.finditer(r"(?<![\w(])(\d+(?:\.\d+)*[A-Za-z]{0,3}|[一二三四五六七八九十百]+)((?:\(\w+\))*)", re.sub(r"[及和或至、第]", " ", listed)):
-            number = n[1].upper() if n[1][0].isdigit() else str(chinese_int(n[1]))
-            yield kind, number, re.findall(r"\(\w+\)", n[2]), m.group(0)
+        kind, numbers = place_numbers(m)
+        for number, subs in numbers:
+            yield kind, number, subs, m.group(0)
 
 
 def _own_places(src):

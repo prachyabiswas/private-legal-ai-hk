@@ -182,6 +182,7 @@ def audit(app, user, code):
         print(f"  request {r['request']}: {seen}{', and then the answer was withheld' if r['sources_seen'] and r['outcome'] == 'withheld' else ''}")
     for s in r.get("sources", []):
         what = s["chunk"] if s["kind"] == "authority" else f"document {s['document']}, {clause_name(s['clause'])}{' (' + s['name'] + ')' if 'name' in s else ''}"
+        what += f", named by {s['named_by']}" if s.get("named_by") else ""
         print(f"    {'cited ' if s['cited'] else 'read  '}{what}, dated {s['version'] or 'unknown'}, fingerprint {s['fp'][:12]}: {s['check']}")
     if "q" in r:
         print(f"  question: fingerprint {r['q'][:12]}")
@@ -319,7 +320,7 @@ class Demo:
             for x in lines:
                 what = f"document {x['document']}, {x['name']}" if x["kind"] == "matter" else x["name"]
                 how = describe(x["version"], x["author"], x["standing"], x["binding"], x["scan"]) if x["kind"] == "matter" else f"{x['standing']}: {'BINDING' if x['binding'] else 'not binding'}"
-                print(f"    {what}: {', '.join(x['clauses'])}. Dated {x['date'] or 'unknown'}, {how}")
+                print(f"    {what}: {('; ' if any('named by' in c for c in x['clauses']) else ', ').join(x['clauses'])}. Dated {x['date'] or 'unknown'}, {how}")
             print("  The answer is being written ...")
             shown.set()
 

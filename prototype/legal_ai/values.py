@@ -6,6 +6,7 @@ The model may not calculate either: 10% of a price is not in a quote that says 1
 """
 import difflib
 import re
+from datetime import date
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -193,6 +194,20 @@ def read(text):
         take(rx, date)
     take(PLAIN_RE, plain)
     return out
+
+
+def full_dates(text):
+    """[(date, words)] of each date with a day, a month and a year, in the order of the text. Much faster than `read`."""
+    found = []
+    for rx in (*DATES[:5], SCANNED_DATE_RE):
+        for m in rx.finditer(text):
+            month = _month(m["m"]) or (_scanned_month(m["m"]) if rx is SCANNED_DATE_RE else _chinese(m["m"]))
+            try:
+                found.append((m.start(), m.end(), date(int(_chinese(m["y"])), int(month), int(_chinese(m["d"]))).isoformat(), m.group(0)))
+            except (KeyError, TypeError, ValueError, IndexError):      # there is no such day
+                pass
+        text = rx.sub(lambda m: " " * len(m.group(0)) if any(m.start() == f[0] for f in found) else m.group(0), text)
+    return [(day, words) for _, _, day, words in sorted(found)]
 
 
 def _same(a, b):

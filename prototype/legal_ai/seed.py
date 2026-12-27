@@ -114,7 +114,7 @@ def read_or_report(path):
 @lru_cache
 def reader_version():
     """Changes with our reading code and with the PDF and OCR tools. Another reader can give slightly different text."""
-    code = b"".join((Path(__file__).parent / f).read_bytes().replace(b"\r\n", b"\n") for f in ("ingest.py", "seed.py"))
+    code = b"".join((Path(__file__).parent / f).read_bytes().replace(b"\r\n", b"\n") for f in ("ingest.py", "seed.py", "events.py"))
     tools = []
     for tool in ("pdfplumber", "pdfminer.six", "rapidocr", "onnxruntime"):
         try:

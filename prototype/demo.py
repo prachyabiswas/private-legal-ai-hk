@@ -2,6 +2,7 @@
 
   python3 demo.py --dataset ../dataset                                   # real models
   python3 demo.py --dataset ../dataset --embedder hash --llm none        # no models: quotes only
+  python3 demo.py --dataset ../dataset --overnight                       # shortens the long sentences in the tables of events, then ends
   Add --fresh to start again from zero. It deletes the three folders of the demo in your home folder.
 
 Then type a question, or a command:
@@ -41,7 +42,7 @@ from legal_ai.app import App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
 from legal_ai.practice_pack import NoteRefused
-from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_repair
+from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_repair, ollama_shorten
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
 
@@ -99,7 +100,8 @@ def build(a):
     try:
         app = App(a.run_dir, a.key_dir, emb, gen, "quote-only" if a.llm == "none" else a.model, rer,
                   None if a.llm == "none" else lambda: forget(a.model, a.host), a.backup_dir,
-                  None if a.llm == "none" or a.no_repair else lambda q, h, s, reply, failed: ollama_repair(q, h, s, reply, failed, a.model, a.host))
+                  None if a.llm == "none" or a.no_repair else lambda q, h, s, reply, failed: ollama_repair(q, h, s, reply, failed, a.model, a.host),
+                  None if a.llm == "none" else lambda sentences: ollama_shorten(sentences, a.model, a.host))
     except (FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder) as e:
         sys.exit(f"REFUSED: {e}")
     print("Loading the dataset ...")
@@ -244,6 +246,7 @@ def options(argv=None):
     p.add_argument("--run-dir", default=str(Path.home() / "legal-ai-demo"), help="encrypted matters and the audit log (default: %(default)s)")
     p.add_argument("--key-dir", default=str(Path.home() / "legal-ai-keys"), help="the keys, never in the run folder (default: %(default)s)")
     p.add_argument("--backup-dir", default=str(Path.home() / "legal-ai-backup"), help="gets a new backup after each withdrawal (default: %(default)s)")
+    p.add_argument("--overnight", action="store_true", help="the model shortens the long sentences in the table of events of each open matter, one matter after the other. Then the program ends")
     p.add_argument("--fresh", action="store_true", help="start from zero: first deletes the three default folders above")
     return p.parse_args(argv)
 
@@ -471,12 +474,32 @@ class Demo:
                       + (f"\n      {d['unread']}" if d["unread"] else ""))
 
 
+def overnight(app):
+    """Ahead of time, so that /chronology needs no model."""
+    stop, start = threading.Event(), time.perf_counter()
+
+    def say(matter, todo, passed):
+        print(f"  {matter}: nothing is too long" if not todo else f"  {matter}: {passed} of {todo} long sentences are shorter now" + (f". {todo - passed} did not pass the check and stay as they are" if passed < todo else ""))
+    try:
+        Demo.wait(lambda: app.overnight(say, stop), stop)
+        print("Stopped. What was done stays" if stop.is_set() else f"Ready after {time.perf_counter() - start:.0f} s. Every sentence with a date is in the table, short or not")
+    except Exception as e:
+        print(f"The model did not answer ({type(e).__name__}). What was done stays, and the other sentences stay as they are")
+
+
 def main():
     a = options()
+    if a.overnight and a.llm == "none":
+        sys.exit("REFUSED: --overnight needs the model. Without one, every sentence stays as it is, and /chronology works")
     if a.fresh:
         start_again(a)
     sys.stdout.reconfigure(errors="replace")    # Chinese in a window or a file that cannot show it
-    loop(Demo(build(a)))
+    app = build(a)
+    if a.overnight:
+        overnight(app)
+        app.close()
+    else:
+        loop(Demo(app))
 
 
 def loop(demo, read=input):

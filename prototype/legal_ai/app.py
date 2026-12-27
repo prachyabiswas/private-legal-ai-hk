@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import erase, links, practice_pack
+from . import erase, events, links, practice_pack
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
@@ -66,17 +66,18 @@ def source_lines(hits):
 
 
 class App:
-    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None, repair=None):
+    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None, repair=None, shorten=None):
         """`root` is the run folder: encrypted matters and the log. `keys` is the key folder, with the saved access.
         generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}
         repair(question, hits, style, reply, failed) -> the same form, with the claims that failed corrected. None: no repair, see llm.ollama_repair.
+        shorten(sentences) -> {"lines": [{"source", "text"}]}, for the table of events, see llm.ollama_shorten.
         forget_model() empties the memory of the model server, see llm.forget.
         `backups` is a folder that gets a new backup after each withdrawal, because the older ones do not open any more."""
         self.root, self.keys = safe_folders(root, keys)
         self.backups = self._safe_backup(backups, among=True) if backups else None
         self.key_folder, self.forget_model = KeyFolder(self.keys), forget_model
         self.gate, self._backup_due, self.last_backup = Gate(), False, None
-        self.embedder, self.generate, self.repair, self.model, self.reranker = embedder, generate, repair, model_name, reranker
+        self.embedder, self.generate, self.repair, self.shorten, self.model, self.reranker = embedder, generate, repair, shorten, model_name, reranker
         self._lock = threading.RLock()  # every change of access or data, and every release of an answer, holds it
         self._one_withdrawal = threading.Lock()         # taken before the other lock, never after it
         self._model, self._writing, self._held, self.model_wait = threading.Condition(), 0, 0, 300      # answers now at the model; withdrawals that hold new ones; seconds
@@ -164,7 +165,7 @@ class App:
             for c in [*chunks, *unread]:
                 numbers.setdefault(c["doc"], len(numbers) + 1)
             chunks, unread = ([{**c, "doc_no": numbers[c["doc"]]} for c in cs] for cs in (chunks, unread))
-            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version(), unread=unread, links=links.find(chunks))
+            self.store.save(matter, chunks, vecs, made=made, numbers=numbers, reader=reader_version(), unread=unread, links=links.find(chunks), events=events.find(chunks))
             self.gate.add_matter(matter, team)
             self._forget(matter)
             self._save()
@@ -297,6 +298,47 @@ class App:
             self._styles[matter] = team
             self._save()
             self.audit.append(user=approved_by, matter=matter, outcome="style_approved")
+
+    # ---- the table of events -------------------------------------------------------------------------------------------
+    def _events(self, matter):
+        """(rows of the table, {sentence: short line})"""
+        m = self.store.load(matter)
+        rows = m["events"] if "events" in m else events.find(m["chunks"])           # a run folder from before has none
+        return rows, {c["sentence"]: c["note"] for c in (self.store.try_load(matter, "events") or {"chunks": []})["chunks"]}
+
+    def overnight(self, say=lambda *_: None, stop=None):
+        """The model shortens the long sentences of the tables: the open matters one after the other, never two in one request."""
+        for matter in sorted(self.gate.team_of):
+            if done := self.shorten_events(matter, stop):
+                say(matter, *done)
+
+    def shorten_events(self, matter, stop=None):
+        """Returns (long sentences, lines that passed the check), or None if the matter was withdrawn. Each request is checked and saved
+        before the next one starts, so a stop loses little and a withdrawal ends the work at once."""
+        with self._lock:
+            if matter not in self.gate.team_of:
+                return None
+            version = self.store.blob_sha256(matter)
+            rows, short = self._events(matter)
+            first = {c["pid"]: c for c in self.store.load(matter)["chunks"]}
+            todo, of = events.long_ones(rows, short), {s: first[r["pid"]] for r in rows for s in (r["sentence"], *r["also"])}
+        is_open = lambda: matter in self.gate.team_of and self.store.blob_sha256(matter) == version and not (stop and stop.is_set())
+        passed = 0
+        for i in range(0, len(todo), events.BATCH):
+            part = todo[i:i + events.BATCH]
+            with self._at_the_model():
+                with self._lock:
+                    go_on = is_open()
+                reply = self.shorten(part) if go_on else None
+            with self._lock:
+                if not go_on or not is_open():
+                    return None
+                good = events.accept(reply, [{**of[s], "parent": of[s]["label"] + s} for s in part], self._laws_held())
+                passed += len(good)
+                keep = {s: x for s, x in {**self._events(matter)[1], **good}.items() if s in of}
+                self.store.save(matter, [{"matter": matter, "sentence": s, "note": x} for s, x in keep.items()], np.zeros((0, 1), np.float32), "events")
+        self.audit.append(user="system", matter=matter, outcome="events_shortened", sentences=len(todo), shortened=passed, model=self.model)
+        return len(todo), passed
 
     # ---- reading ------------------------------------------------------------------------------------------------
     def _forget(self, matter):
@@ -698,9 +740,9 @@ class App:
                 self._model.notify_all()
 
     def _close_and_erase(self, matter, by):
-        papers, style, habits = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style", "habits"))
+        papers, style, habits, short = (self.store.try_load(matter, part) or {"chunks": [], "vecs": []} for part in ("", "style", "habits", "events"))
         names = {x["doc"] for x in [*papers["chunks"], *papers.get("unread", [])]}
-        chunks, team = papers["chunks"] + style["chunks"] + habits["chunks"], self._team(matter)
+        chunks, team = papers["chunks"] + style["chunks"] + habits["chunks"] + short["chunks"], self._team(matter)
         sealed = self.store.sealed(matter) if matter in self.store.matters() else []
         needles = erase.traces(chunks, papers["vecs"], sealed, self.store.key_of(matter), names)
         items, was_closed = {*map(practice_pack.key_of, self._pack(team))}, matter in self._closed
@@ -723,7 +765,7 @@ class App:
         looked, found = erase.search(folders, matter, needles, {"audit.jsonl": self._other_records(matter), "access.json": self._other_lines(matter)})
         others = self.store.matters()
         found += [f"in the files of {m}" for m in sorted(others) if any(
-            c.get("matter") == matter for part in ("", "style", "habits") for c in (self.store.try_load(m, part) or {"chunks": []})["chunks"])]
+            c.get("matter") == matter for part in ("", "style", "habits", "events") for c in (self.store.try_load(m, part) or {"chunks": []})["chunks"])]
         return {"looked": looked, "found": found, "others": len(others), "traces": bool(chunks or names)}
 
     def _certify(self, matter, start, stopped, server, looked, found, others, traces):

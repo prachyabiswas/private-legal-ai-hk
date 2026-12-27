@@ -94,8 +94,13 @@ def batch_for(model):
 
 class BGEEmbedder:
     """Real multilingual embedder. The lock is needed: Hugging Face fast tokenizers fail when threads share them."""
+    # Law below this similarity is not about the question. In the benchmark, every law that a question needs has 0.65 or more, and
+    # the winding-up rules that answered a question about a hearing officer have 0.56. Law questions of our own go down to 0.61.
+    law_limits = {"BAAI/bge-m3": 0.6}
+
     def __init__(self, model_name="BAAI/bge-m3"):
         from sentence_transformers import SentenceTransformer
+        self.law_limit = self.law_limits.get(model_name)            # another model has other numbers: measure it first
         self.name, self.model, self._lock = model_name, SentenceTransformer(model_name), threading.Lock()
 
     def encode(self, texts):
@@ -144,16 +149,18 @@ def fill(hits, least, room, most):
     return out
 
 
-def search_cached(question, index, embedder, top=5):
-    """Best `top` DIFFERENT passages. Two hits in one passage would send the same text to the model twice."""
+def search_cached(question, index, embedder, top=5, limit=None):
+    """Best `top` DIFFERENT passages. Two hits in one passage would send the same text to the model twice.
+    `limit`: only text that is at least this similar to the question."""
     if not index.chunks or top < 1:
         return []
-    dense = np.argsort(-(index.vecs @ np.asarray(embedder.encode([question])[0])), kind="stable")
+    similar = index.vecs @ np.asarray(embedder.encode([question])[0])
+    dense = np.argsort(-similar, kind="stable")
     sparse = np.argsort(-index.bm25.score(question), kind="stable")
     out, seen = [], set()
     for i in rrf([dense, sparse]):
         c = index.chunks[i]
-        if c["pid"] not in seen:
+        if c["pid"] not in seen and (limit is None or similar[i] >= limit):
             seen.add(c["pid"])
             out.append(c)
             if len(out) == top:

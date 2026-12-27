@@ -4,7 +4,7 @@
   python tools/select_model.py --dry-run                             two minutes, with a pretended model server on its own port
 
 What it does:
-  1. downloads the embedder, the reranker and the models into --models-dir. If the connection drops, it tries that model
+  1. downloads the embedder and the models into --models-dir. If the connection drops, it tries that model
      again until it is complete. A model that is complete on the disk is not downloaded again
   2. asks each model one question. A model that gives no valid answer, or that cuts a long prompt, is out
   3. runs all core questions with each model that is left
@@ -13,8 +13,8 @@ What it does:
      the best: the faster one with six requests wins
   5. runs the winner again next to plain RAG and the model alone (the baseline)
 
-It starts its own Ollama server, so an Ollama that is already open is not touched. The embedder and the reranker run on
-the processor. After a stop, the same command goes on where it was. For a new measurement use a new --run-dir.
+It starts its own Ollama server, so an Ollama that is already open is not touched. The embedder runs on the
+processor. After a stop, the same command goes on where it was. For a new measurement use a new --run-dir.
 Results: summary.md in --run-dir.
 """
 import argparse
@@ -40,7 +40,7 @@ sys.path.insert(0, str(TOOLS.parent.parent / "prototype"))
 from legal_ai.llm import NUM_CTX, SCHEMA, PromptTooLong, build_messages, chat, post  # noqa: E402
 
 MODELS = ["qwen3.5:4b", "qwen3.5:2b", "qwen2.5:7b-instruct"]
-EMBEDDER, RERANKER = "BAAI/bge-m3", "BAAI/bge-reranker-v2-m3"
+EMBEDDER = "BAAI/bge-m3"
 PARALLEL, PORT, CLOSE = 6, 11435, 2
 BROKEN = (OSError, HTTPException, ValueError)       # what a dropped connection looks like. ValueError: half a line of JSON
 HOST = f"http://127.0.0.1:{PORT}"
@@ -286,7 +286,7 @@ def run(a, model, out, server, env, extra):
     """run_full_benchmark.py in its own process. A crash of the model server gets two more tries, and each goes on where it was."""
     command = [sys.executable, str(TOOLS / "run_full_benchmark.py"), "--model", model, "--host", HOST, "--concurrency", str(PARALLEL),
                "--skip-scale", "--out-dir", str(out), "--cache-dir", str(a.run_dir / "cache"), *extra]
-    command += ["--embedder", "hash", "--reranker", "none", "--per-type", "1"] if a.dry_run else ["--embedder", EMBEDDER, "--reranker", RERANKER]
+    command += ["--embedder", "hash", "--per-type", "1"] if a.dry_run else ["--embedder", EMBEDDER]
     for attempt in range(1, 4):
         if totals(out, model):
             break
@@ -374,14 +374,14 @@ def main():
         a.models_dir = a.models_dir.resolve()
         (a.models_dir / "ollama").mkdir(parents=True, exist_ok=True)
         env |= {"HF_HOME": str(a.models_dir / "huggingface"), "HF_HUB_DISABLE_SYMLINKS_WARNING": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
-        print("Embedder and reranker")
-        load = f"from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('{EMBEDDER}'); CrossEncoder('{RERANKER}')"
+        print("Embedder")
+        load = f"from sentence_transformers import SentenceTransformer; SentenceTransformer('{EMBEDDER}')"
         for offline in ("1", "0"):                  # the network is used only if they are not on the disk yet
             r = subprocess.run([sys.executable, "-c", load], env={**env, "HF_HUB_OFFLINE": offline}, capture_output=offline == "1")
             if r.returncode == 0:
                 break
         else:
-            sys.exit("The embedder or the reranker could not be loaded. See the error above.")
+            sys.exit("The embedder could not be loaded. See the error above.")
         env["HF_HUB_OFFLINE"] = "1"
 
     def server():

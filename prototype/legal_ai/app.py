@@ -17,7 +17,8 @@ from . import erase
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
-from .ingest import make_chunks, norm
+from .ingest import CITE_RE, make_chunks, norm
+from .names import named_cases
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .seed import reader_version
 from .verify import binding, body, standing, verify
@@ -75,7 +76,7 @@ class App:
         self._model, self._writing, self._held, self.model_wait = threading.Condition(), 0, 0, 300      # answers now at the model; withdrawals that hold new ones; seconds
         self._index = {}                # (matter, include_superseded) -> CachedIndex, dropped on erasure
         self.authority = {"chunks": [], "vecs": []}     # vecs: one array per added file
-        self._law, self._law_sha = None, sha("")
+        self._law, self._law_sha, self._cases = None, sha(""), {}     # cases: number -> name
         self._styles = {}               # closed matter -> team
         self._ended = Counter()         # lawyer -> how many sessions were ended. An answer belongs to the session it was asked in
         self._seeded = []               # which first lists of lawyers were taken in
@@ -208,6 +209,7 @@ class App:
                 pick = {cap: [i for i, c in enumerate(ch) if c.get("cap", "") == cap] for cap in caps}
                 self._law = {None: CachedIndex(ch, v)}
                 self._law.update({cap: CachedIndex([ch[i] for i in ix], v[ix]) for cap, ix in pick.items() if cap})
+                self._cases = {c["cap"]: m[1] for c in ch if (m := re.match(r"\[(?:SYNTHETIC CASE )?(.+? v .+?) \[\d{4}\]", c["label"]))}
                 self._law_sha = sha("".join(sha(c["id"] + c["text"]) for c in ch))
             return self._law
 
@@ -250,17 +252,20 @@ class App:
                  "standing": standing(c), "binding": binding(c)} for d, c in first.items()]
 
     def retrieve(self, matter, question, top_matter=5, top_authority=3, include_superseded=False):
-        def best(index, top, fetch):
+        def best(index, top, fetch, limit=None):
             if top < 1:
                 return []
-            hits = search_cached(question, index, self.embedder, fetch if self.reranker else top)
+            hits = search_cached(question, index, self.embedder, fetch if self.reranker else top, limit)
             return self.reranker.rerank(question, hits, top) if self.reranker else hits
 
         most = 3 * top_matter               # as much text as `top_matter` full passages: a clause is often short
         hits = fill(best(self._matter_index(matter, include_superseded), most, max(20, most)), top_matter, 1500 * top_matter, most)
-        law, named = self._law_index(), sorted(detect_authorities(question))
+        law, named = self._law_index(), detect_authorities(question)
+        if not CITE_RE.search(norm(question)):      # with a number, only the number counts: a real name may stand in front of an invented one
+            named |= named_cases(question, self._cases)
+        named = sorted(named)
         if not named:
-            return hits + best(law[None], top_authority, 12)
+            return hits + best(law[None], top_authority, 12, getattr(self.embedder, "law_limit", None))
         # Only the chapters and cases named in the question. One that we do not hold gives nothing, so the system
         # refuses instead of answering from an unrelated ordinance or case. Several of them take turns.
         per_cap = [best(law[c], top_authority, 12) for c in named if c in law]

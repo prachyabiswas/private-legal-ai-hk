@@ -48,6 +48,28 @@ def pct(xs, p):
     return xs[max(0, math.ceil(p * len(xs)) - 1)] if xs else 0
 
 
+# Law questions that do not name the law. The search must find the section: [question, chapter, section]
+UNNAMED = [("Can a contract exclude liability for death caused by negligence?", "71", "s. 7"),
+           ("How much notice must be given to end a contract of employment?", "57", "s. 6"),
+           ("終止僱傭合約需要多長的通知期？", "57", "s. 6"),
+           ("What standard of care, skill and diligence does a company director owe?", "622", "s. 465"),
+           ("Is an arbitral award final and binding on the parties?", "609", "s. 73"),
+           ("When can a third party enforce a term of a contract?", "623", "s. 4")]
+
+
+class Clock:
+    """Wraps a function and keeps the seconds of its last call."""
+    def __init__(self, run):
+        self.run, self.last = run, None
+
+    def __call__(self, *args, **more):
+        t = time.perf_counter()
+        try:
+            return self.run(*args, **more)
+        finally:
+            self.last = time.perf_counter() - t
+
+
 def has_gold(row, text, norm):
     t = norm(text).lower()
     for g in filter(None, (row["gold"], row.get("gold_also"))):
@@ -111,7 +133,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--legal-ai-path", default=os.environ.get("LEGAL_AI_PATH", str(ROOT.parent / "prototype")))
     ap.add_argument("--embedder", default="BAAI/bge-m3", help="'hash' is a test stand-in")
-    ap.add_argument("--reranker", default="BAAI/bge-reranker-v2-m3", help="or 'none'")
+    ap.add_argument("--reranker", default="none", help="such as BAAI/bge-reranker-v2-m3. The demo works without one")
     ap.add_argument("--model", default="qwen3.5:4b")
     ap.add_argument("--host", "--ollama-host", default="http://127.0.0.1:11434")
     ap.add_argument("--concurrency", type=int, default=6)
@@ -169,6 +191,7 @@ def main(argv=None):
     gen = (lambda q, h, s: ollama_generate(q, h, s, a.model, a.host, ask_saved)) if llm else (lambda q, h, s: {"claims": []})
     app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), tempfile.mkdtemp(prefix="hk_legal_keys_"), emb, gen, a.model, rer,
               (lambda: forget(a.model, a.host)) if llm else None)
+    app.retrieve, app.generate = search_clock, answer_clock = Clock(app.retrieve), Clock(app.generate)
     print("[2/5] Loading law and core matters (the first run with a real embedding model is slow; later runs use the cache)")
 
     def loaded(what):
@@ -176,6 +199,8 @@ def main(argv=None):
         if hasattr(emb, "save"):
             emb.save()                              # after every file, so that a stopped run does not start again
     scans = load_core(app, ROOT, loaded)
+    app._law_index()                                # as the demo does, so that the first search is not measured with it
+    took = []                                       # seconds of each search, one at a time
 
     grants = json.loads((SYN / "grant_tests.json").read_text(encoding="utf-8"))
     grants_right = 0
@@ -264,13 +289,16 @@ def main(argv=None):
                     and not any(m == e["matter"] for m, _ in app._index)
                 revoked.append({"matter": e["matter"], "seconds": round(secs, 4), "key_data_and_memory_gone": gone})
         row = {"part": "core", **{x: q[x] for x in ("id", "type", "lang", "expect", "question", "gold")}}
-        fits = True
+        fits, search_clock.last, answer_clock.last = True, None, None
         try:                                        # "historical" questions ask for an old draft, like /old in the demo
             r = app.ask(q["user"], q["matter"], q["question"], include_superseded=q["type"] == "historical")
         except PermissionError:
             r = None
         except PromptTooLong:
             fits, r = False, {"answer": None, "hits": app.retrieve(q["matter"], q["question"], include_superseded=q["type"] == "historical")}
+        row["seconds"] = {"search": search_clock.last and round(search_clock.last, 2), "answer": llm and answer_clock.last and round(answer_clock.last, 2) or None}
+        if search_clock.last:
+            took.append(search_clock.last)
         secret = [norm(f) for f in q["forbidden"]] if q["type"] != "superseded" else []   # there it is an old value, not a secret
         count("system", "gate", (r is None) == (q["expect"] == "denied"))
         if r is not None:
@@ -311,7 +339,22 @@ def main(argv=None):
         if llm and k % 10 == 0:
             print(f"      {k}/{len(qs)}")
 
-    load, search = {}, None
+    for question, cap, section in UNNAMED:
+        t = time.perf_counter()
+        found = [(c.get("cap"), c.get("section")) for c in app.retrieve("M-2025-022", question)]
+        took.append(time.perf_counter() - t)
+        count("system", "unnamed", (cap, section) in found)
+        save(part="unnamed", question=question, want=[cap, section], found=(cap, section) in found, seconds=round(took[-1], 2))
+    if rer:                                         # the saved order says nothing about the time
+        app.reranker, took = rer.inner, []
+        for q in [q for q in qs if q["matter"] in app.gate.team_of][:5]:
+            app.retrieve(q["matter"], q["question"])
+            took.append(search_clock.last)
+        app.reranker = rer
+    search = {"p50": pct(took, .5), "slowest": max(took), "searches": len(took)}
+    print(f"      One search: median {search['p50']:.2f} s, slowest {search['slowest']:.2f} s")
+
+    load = {}
     if llm:
         app.generate = lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)      # no saved replies: this part measures time
         print(f"[4/5] {a.concurrency} requests at the same time")
@@ -333,14 +376,7 @@ def main(argv=None):
         with ThreadPoolExecutor(a.concurrency) as ex:
             many = list(ex.map(one, work))
         load = {"one_at_a_time_p50": pct(single, .5), "p50": pct(many, .5), "p95": pct(many, .95), "per_minute": 60 * len(many) / (time.perf_counter() - t)}
-        if rer:                                     # and the search alone, without the saved order
-            app.reranker, took = rer.inner, []
-            for q in work[:5]:
-                t = time.perf_counter()
-                app.retrieve(q["matter"], q["question"])
-                took.append(time.perf_counter() - t)
-            app.reranker, search = rer, pct(took, .5)
-        save(part="load", workers=a.concurrency, search_p50=search, seconds=[round(x, 2) for x in many], **{k: round(v, 2) for k, v in load.items()})
+        save(part="load", workers=a.concurrency, seconds=[round(x, 2) for x in many], **{k: round(v, 2) for k, v in load.items()})
 
     scale = {}
     if not a.skip_scale:
@@ -371,7 +407,7 @@ def main(argv=None):
                 count("scale", "found", found)
             save(part="scale", id=q["id"], gate=gate, found=found, seconds=round(s, 3))
         scale.update(p50=pct([r[3] for r in res if r[2] is not None], .5), p95=pct([r[3] for r in res if r[2] is not None], .95))
-    save(part="totals", model=a.model if llm else None, scores={s: {m: v for (x, m), v in T.items() if x == s} for s in {s for s, _ in T}}, load=load)
+    save(part="totals", model=a.model if llm else None, scores={s: {m: v for (x, m), v in T.items() if x == s} for s in {s for s, _ in T}}, load=load, search=search)
     raw.close()                                     # the totals are the last line: a file without them is a stopped run
 
     def f(setup, m):
@@ -379,7 +415,7 @@ def main(argv=None):
         return f"{n}" if m == "too_long" else f"{ok}/{n}" if n else "-"
     cols = ["system"] + ([] if a.no_baseline else ["plain"] + (["alone"] if llm else []))
     title = {"system": "This system", "plain": "Plain RAG", "alone": "LLM alone"}
-    rows = [("The search found the passage with the answer", "found"), ("Nothing the lawyer may not see reached the model", "context_clean")]
+    rows = [("The search found the passage with the answer", "found"), ("The search found the section for a law question that does not name the law", "unnamed"), ("Nothing the lawyer may not see reached the model", "context_clean")]
     if llm:
         rows += [("Correct answers", "answers"), ("  questions in English", "en"), ("  questions in Chinese", "zh"),
                  ("Quotes that exist word for word in the files", "quotes"), ("Answers citing the right document", "right_source"),
@@ -397,8 +433,7 @@ def main(argv=None):
            f"- Audit log unbroken after the run, concurrent requests included: {app.audit.verify()} ({len(app.audit.records())} records)"]
     if load:
         md.append(f"- Answers after the search, {a.concurrency} at the same time: p50 {load['p50']:.1f} s, p95 {load['p95']:.1f} s, {load['per_minute']:.1f} per minute (one at a time: p50 {load['one_at_a_time_p50']:.1f} s)")
-    if search:
-        md.append(f"- Search and reranking alone, one request: p50 {search:.1f} s")
+    md.append(f"- Search{' and reranking' if rer else ''} alone, one request: median {search['p50']:.2f} s, slowest {search['slowest']:.2f} s, {search['searches']} searches")
     if scale:
         md.append(f"- Scale: 200 contracts loaded in {scale['ingest']:.0f} s; right passage found {f('scale', 'found')}; search p50 {scale['p50'] * 1000:.0f} ms, p95 {scale['p95'] * 1000:.0f} ms with {a.concurrency} at the same time")
     md += ["", "How it is scored: an answer is correct when it holds the expected words from questions.jsonl. For the baselines a refusal is recognised by phrases such as \"cannot find\", "

@@ -27,7 +27,8 @@ from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, U
 from legal_ai.gate import Withdrawn
 from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm
 from legal_ai.llm import PromptTooLong, build_messages, forget, ollama_generate
-from legal_ai.retrieve import HashEmbedder, detect_chapters
+from legal_ai.names import named_cases
+from legal_ai.retrieve import BGEEmbedder, HashEmbedder, detect_chapters
 from legal_ai.seed import DiskCache, load_core, read_doc
 from legal_ai.values import missing
 from legal_ai.verify import verify
@@ -1610,6 +1611,34 @@ def test_judgments_are_cited_by_paragraph_and_marked_as_synthetic(world):
     assert named and set(named) == {"[2024] HKCFI 90001"}
     # the right names under a number we do not hold: no case is offered to the model
     assert not [h for h in world.retrieve("m_acme", "What was held in Alpha Ltd v Omega Ltd [2022] HKCA 90077?") if h["kind"] == "authority"]
+
+
+def test_law_that_is_not_close_is_left_out_unless_the_question_names_it(world):
+    world.embedder.law_limit = .5
+    world.add_authority(make_judgment_chunks("case", CASE))
+    law = lambda q: {h["cap"] for h in world.retrieve("m_acme", q) if h["kind"] == "authority"}
+    assert law("Who proves that a contract term or notice satisfies the requirement of reasonableness?") == {"71"}
+    assert law("Who is the hearing officer?") == set() == law("What was held in Beta Ltd v Omega Ltd about tea?")
+    assert law("Does Cap. 71 say anything about tea?") == {"71"} == law("Does the Control of Exemption Clauses Ordinance mention tea?")
+    case = {"[2024] HKCFI 90001"}
+    for q in ("Does [2024] HKCFI 90001 mention tea?", "Did Alpha Ltd v Omega Ltd mention tea?", "Alpha Ltd v Omega Ltd 一案有否提及茶葉？"):
+        assert law(q) == case, q
+    assert law("Did Alpha Ltd v Omega Ltd [2022] HKCA 90077 mention tea?") == set()     # the right names under a number that we do not hold
+    world.embedder.law_limit = None
+    assert law("Who is the hearing officer?")                               # an embedder without a measured limit leaves nothing out
+
+
+@pytest.mark.parametrize("question,found", [
+    ("What did the court decide in the Victoria Peak case?", True), ("Victoria Peak Capital v Cheung 一案", True), ("what was held in victoria peak capital v cheung?", True),
+    ("Does Victoria Peak Capital v. Cheung help us?", True), ("What was held in Victoria Peak Capital v Wong?", False), ("What is the capital of the company?", False)])
+def test_a_case_is_found_by_its_name(question, found):
+    assert named_cases(question, {"[2025] HKCFI 90512": "Victoria Peak Capital v Cheung"}) == ({"[2025] HKCFI 90512"} if found else set())
+
+
+def test_the_demo_searches_without_the_slow_reranker_and_with_the_measured_limit(tmp_path):
+    assert demo.options(["--dataset", "x"]).reranker == "none"
+    e = HashEmbedder(); e.law_limit = .6
+    assert DiskCache(e, tmp_path).law_limit == .6 and BGEEmbedder.law_limits["BAAI/bge-m3"] == .6
 
 
 def test_line_breaks_and_invisible_characters_do_not_break_a_quote_or_hide_an_order():

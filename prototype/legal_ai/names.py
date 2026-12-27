@@ -93,6 +93,22 @@ def _case_words(text):
         yield m.group(0), [m[1], m[2]]
 
 
+def named_cases(text, held):
+    """The numbers of the held cases that a text names. `held` is {number: "Alpha Ltd v Omega Ltd"}. Without a "v", the first two
+    words of the name are enough, as in "the Victoria Peak case"."""
+    text, pairs = norm(text), [words for _, words in _case_words(norm(text))]
+    out = set()
+    for number, name in held.items():
+        whole = [w for _, words in _case_words(name) for w in words]
+        if pairs:                               # "Does Alpha Ltd v Omega" starts with a word that is not part of the name
+            fits = any(set(words[i:]) <= set(whole) and words[-1:] == whole[-1:] for words in pairs for i in range(len(words) - 1))
+        else:
+            fits = len(whole) > 2 and re.search(rf"\b{re.escape(whole[0])}\s+{re.escape(whole[1])}\b", text, re.I)
+        if fits:
+            out.add(number)
+    return out
+
+
 def foreign(claim, quote, src, laws=()):
     """The names in the claim that do not belong to the quoted source. `laws` are the chapters and citations that we hold.
     `claim` and `quote` went through `norm`."""

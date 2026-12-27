@@ -7,7 +7,7 @@ A local assistant that answers from one matter's files and Hong Kong law, shows 
 ```bash
 pip install -r requirements.txt
 ollama pull qwen3.5:4b
-python3 -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('BAAI/bge-m3'); CrossEncoder('BAAI/bge-reranker-v2-m3')"
+python3 -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"
 ```
 
 ## Run with the network off
@@ -51,6 +51,23 @@ The script downloads three models and, if the connection drops, tries again unti
 | `qwen3.5:2b` | 56 of 66 | 52.5 | 100% |
 
 The rule of the script picks `qwen3.5:2b`, because it fits fully on the card. We chose `qwen3.5:4b` by hand: five more right answers count more than the speed. `qwen2.5:7b-instruct` was out, because it refused the settings of the request.
+
+## The search, and how fast it is
+
+The search compares the question with every passage in two ways, by meaning and by words, and joins both lists. On 27 December 2026 we measured it on the processor of a laptop (Intel i5-13420H), one question at a time:
+
+| | With the reranker, before | Without it, now |
+| --- | --- | --- |
+| One search, median | 73 s | **0.20 s** |
+| One search, slowest | not measured | 1.4 s |
+| The search found the passage with the answer | 66 of 66 | 66 of 66 |
+| Law questions that do not name the law: the right section is found | not measured | 6 of 6 |
+
+The reranker read about 21,000 characters for each question and found nothing more, so it is off. On a server with a graphics card you can switch it on with `--reranker BAAI/bge-reranker-v2-m3`, after you downloaded it.
+
+Law that is not close to the question is left out, so that a question about a hearing officer is not answered from the winding-up rules. The limit is a similarity of 0.60. In the benchmark, every law that a question needs has 0.65 or more, and those winding-up rules have 0.56. A law or a case that the question names, by number or by name, is always searched. The limit holds for `BAAI/bge-m3` only: another embedding model has none until you measure it.
+
+To measure it again without a language model: `python3 tools/run_full_benchmark.py --retrieval-only --no-baseline --skip-scale` in `dataset`.
 
 ## Where the demo keeps its files
 

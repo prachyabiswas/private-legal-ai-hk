@@ -110,6 +110,7 @@ class DiskCache:
     """Remembers the embeddings of the public law between runs. The vectors of client files and of questions are never kept."""
     def __init__(self, embedder, folder):
         self.inner, self.name, self.folder, self._law = embedder, embedder.name, Path(folder), set()
+        self.law_limit = getattr(embedder, "law_limit", None)
         self.path = self.folder / f"embeddings-{hashlib.sha256(self.name.encode()).hexdigest()[:10]}.npz"
         self.mem = dict(np.load(self.path)) if self.path.exists() else {}
         self._saved = len(self.mem)

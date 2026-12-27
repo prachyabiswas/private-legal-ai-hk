@@ -192,7 +192,7 @@ def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", required=True)
     p.add_argument("--embedder", default="BAAI/bge-m3")
-    p.add_argument("--reranker", default="BAAI/bge-reranker-v2-m3")
+    p.add_argument("--reranker", default="none", help="such as BAAI/bge-reranker-v2-m3, for a server with a graphics card. On a processor one search then takes a minute (default: none)")
     p.add_argument("--llm", choices=["ollama", "none"], default="ollama")
     p.add_argument("--model", default=MODEL)
     p.add_argument("--host", default=HOST)

@@ -39,9 +39,20 @@ def detect_authorities(question):
     return detect_chapters(question) | {cite_key(m) for m in CITE_RE.finditer(q)}
 
 
+FILLER = set("a an the of to for on in is be by or and can must when who what how that it its his her with against from does do not as at".split())
+
+
+def stem(w):
+    """One form for a word and its endings, such as notice and notices, party and parties, unfair and unfairly."""
+    if len(w) < 4 or not w.isalpha():
+        return w
+    w = w[:6] if len(w) > 6 else re.sub(r"(?<!s)s$|(?<=[^e]e)d$", "", w)
+    return re.sub("y$", "i", w).removesuffix("e") if len(w) > 3 else w
+
+
 def tok(s):
     s = unicodedata.normalize("NFKC", s).lower()
-    out = re.findall(r"[a-z0-9]+", s)
+    out = [stem(w) for w in re.findall(r"[a-z0-9]+", s) if w not in FILLER]
     for run in re.findall(r"[\u4e00-\u9fff]+", s):
         out += [run[i:i + 2] for i in range(len(run) - 1)] if len(run) > 1 else [run]
     return out

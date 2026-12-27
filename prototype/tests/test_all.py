@@ -30,14 +30,14 @@ from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, ma
 from legal_ai import llm
 from legal_ai.llm import PromptTooLong, TooLittleMemory, build_messages, forget, ollama_generate, ollama_repair, ollama_repair_text
 from legal_ai.names import beyond_the_matter, named_cases
-from legal_ai.retrieve import BGEEmbedder, HashEmbedder, detect_chapters
+from legal_ai.retrieve import BM25, BGEEmbedder, HashEmbedder, detect_chapters, tok
 from legal_ai import seed
 from legal_ai.seed import DiskCache, load_core, read_doc, reader_version
 from legal_ai.values import missing
 from legal_ai.verify import verify, wrong_language
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dataset/tools"))
-from run_full_benchmark import Saved, before_and_after, by_hand, chosen, judge, refuses
+from run_full_benchmark import UNNAMED, Saved, before_and_after, by_hand, chosen, judge, refuses, section_found
 import select_model
 from select_model import pick
 
@@ -1568,6 +1568,30 @@ def test_first_body_date_wins_in_any_format():
 def test_chinese_query_finds_chinese_chunk(world):
     world.ask("alice", "m_acme", "賣方 待決訴訟")
     assert any("spa_zh" in i for i in world.seen["ids"])
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("unfair", "unfairly", True), ("notice", "notices", True), ("party", "parties", True), ("prejudice", "prejudicial", True), ("company", "companies", True), ("employee", "employer", True),
+    ("signed", "sign", True), ("terminated", "termination", True), ("loss", "los", False), ("law", "laws", True), ("cap71", "cap72", False), ("1200000", "1200001", False), ("bank", "bond", False)])
+def test_the_word_search_gives_a_word_and_its_endings_one_form(a, b, same):
+    assert (tok(a) == tok(b)) is same
+
+
+def test_numbers_and_chinese_stay_as_they_are_and_small_words_are_left_out():
+    assert tok("What is the cap of HK$41,250,000 in clause 9.2?") == ["cap", "hk", "41", "250", "000", "claus", "9", "2"]
+    assert tok("謹慎行事") == ["謹慎", "慎行", "行事"] and tok("31B") == ["31b"]
+
+
+def test_a_question_finds_the_section_that_uses_another_form_of_the_word():
+    law = ["The affairs of the company are conducted in a manner unfairly prejudicial to the interests of members.",
+           "A shareholder may ask the company for a copy of the register.", "A petition must be served on the company."]
+    assert max(range(3), key=BM25(law).score("Can a minority shareholder petition for unfair prejudice?").__getitem__) == 0
+
+
+def test_either_of_two_sections_counts_for_a_law_question():
+    hits = [{"cap": "622", "section": "s. 725"}, {"cap": "32", "section": "s. 7"}]
+    assert section_found(hits, "622", "s. 724, s. 725") and not section_found(hits, "622", "s. 72") and not section_found(hits, "32", "s. 724, s. 725")
+    assert len(UNNAMED) == len({q for q, *_ in UNNAMED}) == 21
 
 
 def test_same_passage_is_not_sent_twice(world):

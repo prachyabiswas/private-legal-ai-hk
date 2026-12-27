@@ -53,13 +53,32 @@ def pct(xs, p):
     return xs[max(0, math.ceil(p * len(xs)) - 1)] if xs else 0
 
 
-# Law questions that do not name the law. The search must find the section: [question, chapter, section]
+# Law questions that do not name the law. The search must find the section: [question, chapter, section]. Where two sections stand, either one counts
 UNNAMED = [("Can a contract exclude liability for death caused by negligence?", "71", "s. 7"),
            ("How much notice must be given to end a contract of employment?", "57", "s. 6"),
            ("終止僱傭合約需要多長的通知期？", "57", "s. 6"),
            ("What standard of care, skill and diligence does a company director owe?", "622", "s. 465"),
            ("Is an arbitral award final and binding on the parties?", "609", "s. 73"),
-           ("When can a third party enforce a term of a contract?", "623", "s. 4")]
+           ("When can a third party enforce a term of a contract?", "623", "s. 4"),
+           ("Can a minority shareholder petition for unfair prejudice?", "622", "s. 724, s. 725"),
+           ("Can shareholders bring a derivative action on behalf of the company?", "622", "s. 732, s. 733"),
+           ("Can a company indemnify its director against liability?", "622", "s. 468, s. 469"),
+           ("董事須以多大程度的謹慎行事？", "622", "s. 465"),
+           ("Can an employer dismiss an employee without notice for misconduct?", "57", "s. 9"),
+           ("Can an employer fire a pregnant employee?", "57", "s. 15"),
+           ("How long must an employee work to qualify for severance payment?", "57", "s. 31B"),
+           ("Must goods sold be of merchantable quality?", "26", "s. 16"),
+           ("Can a seller sue for the price of the goods?", "26", "s. 51"),
+           ("When must a court stay an action in favour of arbitration?", "609", "s. 20"),
+           ("Can a tribunal order interim measures?", "609", "s. 35"),
+           ("Who bears the burden of proving that a term is reasonable?", "71", "s. 3"),
+           ("When may a company be wound up by the court?", "32", "s. 177"),
+           ("Can a transaction with creditors be set aside as an unfair preference?", "32", "s. 266"),
+           ("Can the parties to a contract take away the right of a third party?", "623", "s. 6")]
+
+
+def section_found(hits, cap, section):
+    return any(c.get("cap") == cap and c.get("section") in section.split(", ") for c in hits)
 
 
 def chosen(qs, ids):
@@ -417,10 +436,10 @@ def main(argv=None):
 
     for question, cap, section in UNNAMED:
         t = time.perf_counter()
-        found = [(c.get("cap"), c.get("section")) for c in app.retrieve("M-2025-022", question)]
+        found = section_found(app.retrieve("M-2025-022", question), cap, section)
         took.append(time.perf_counter() - t)
-        count("system", "unnamed", (cap, section) in found)
-        save(part="unnamed", question=question, want=[cap, section], found=(cap, section) in found, seconds=round(took[-1], 2))
+        count("system", "unnamed", found)
+        save(part="unnamed", question=question, want=[cap, section], found=found, seconds=round(took[-1], 2))
     if rer:                                         # the saved order says nothing about the time
         app.reranker, took = rer.inner, []
         for q in [q for q in qs if q["matter"] in app.gate.team_of][:5]:

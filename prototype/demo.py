@@ -43,7 +43,7 @@ from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, t
 from legal_ai.seed import DiskCache, load_core, read_doc
 
 
-STOP = set("what which who whom when where how is are was were the a an of in on to for and or under does do did can has have it this that".split())
+STOP = set(tok("what which who whom when where how is are was were the a an of in on to for and or under does do did can has have it this that"))
 
 
 WAIT = 3        # seconds that the stand-in needs for an answer in /during, so that there is something to interrupt

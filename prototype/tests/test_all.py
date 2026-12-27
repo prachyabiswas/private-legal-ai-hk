@@ -3912,3 +3912,15 @@ def test_the_screen_counts_one_passage():
 def test_a_long_quote_is_cut_on_the_screen_with_a_mark():
     c = {"where": "Document: a", "doc": "a", "version": "2025-01-01", "standing": None, "quote": "word " * 60}
     assert '[...]"' in demo.source_of(c) and len(demo.source_of(c)) < 300 and "[...]" not in demo.source_of({**c, "quote": "x" * 200})
+
+
+def test_the_proof_runs_without_ipv6(proof, monkeypatch):
+    before, real = socket.has_ipv6, App.revoke
+
+    def revoke(self, *a, **k):
+        if socket.has_ipv6:                                                 # urllib3 tries it like this when it is loaded
+            socket.create_server(("::1", 0), family=socket.AF_INET6).close()
+        return real(self, *a, **k)
+    monkeypatch.setattr(App, "revoke", revoke)
+    code, said = proof()
+    assert code == 0 and "::1" not in said and socket.has_ipv6 == before

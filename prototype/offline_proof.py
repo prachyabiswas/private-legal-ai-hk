@@ -265,12 +265,14 @@ def main(argv=None, ask=input, outside=outside):
         before = outside()
     print("Nothing outside this computer can be reached. The proof starts.")
     facts = {"Date": time.strftime("%Y-%m-%d %H:%M %z"), "Commit": commit(), "Language model": model, "Search model": embedder, "Network adapters": adapters()}
-    home = Path(tempfile.mkdtemp(prefix="legal-ai-proof-"))
+    home, ipv6 = Path(tempfile.mkdtemp(prefix="legal-ai-proof-")), socket.has_ipv6
     try:
+        socket.has_ipv6 = False                 # a library tries IPv6 with ::1, which is this computer too. Without it, 127.0.0.1 is the only address
         with GUARD:
             steps = run(a, home)
         text, passed = report(a, facts, steps, GUARD.rows, before, outside(), GUARD.looks)
     finally:
+        socket.has_ipv6 = ipv6
         shutil.rmtree(home, ignore_errors=True)
     for private, word in ((str(home), "(temporary folder)"), (str(Path.home()), "~")):
         text = text.replace(private, word)

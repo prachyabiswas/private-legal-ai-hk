@@ -76,7 +76,7 @@ def wrong_language(text, lang):
 def to_repair(kept, dropped, lang):
     """What the model is asked to correct: every claim that was removed, and every one in the wrong language. `kept` marks the latter,
     because it is right and is shown if the repair does not help."""
-    return dropped + [{"claim": {k: c[k] for k in ("text", "source", "quote")}, "why": WRONG_LANGUAGE, "kept": c}
+    return dropped + [{"claim": {k: c[k] for k in ("text", "source", "quote", "part", "row") if k in c}, "why": WRONG_LANGUAGE, "kept": c}
                       for c in kept if wrong_language(THEY_SAY_RE.sub("", c["text"]), lang)]
 
 
@@ -93,6 +93,8 @@ def merge(kept, failed, new, lang):
         if any(n["chunk"] == k["chunk"] and difflib.SequenceMatcher(None, n["text"], k["text"]).ratio() > .9 for k in out) or not open_:
             continue
         best = max(open_, key=lambda f: _alike(f["claim"] if isinstance(f["claim"], dict) else {}, n))
+        if "row" in n:                              # a line of a list of issues stays with its issue
+            n = {**n, "row": best["claim"]["row"]}
         if "kept" not in best:
             out.append(n)
         elif wrong_language(THEY_SAY_RE.sub("", n["text"]), lang):

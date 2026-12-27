@@ -14,14 +14,14 @@ from pathlib import Path
 
 import numpy as np
 
-from . import erase, events, links, practice_pack
+from . import erase, events, jobs, links, practice_pack
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
 from .ingest import CITE_RE, lang_of, make_chunks, norm, question_language
 from .practice_pack import NoteRefused, problems, rules
-from .names import beyond_the_matter, named_cases, not_held, sections
-from .retrieve import CachedIndex, detect_authorities, fill, search_cached
+from .names import PLACE_RE, beyond_the_matter, named_cases, not_held, place_numbers, sections
+from .retrieve import CachedIndex, detect_authorities, fill, search_cached, tok
 from .seed import reader_version
 from .verify import binding, body, merge, standing, to_repair, verify
 
@@ -59,17 +59,18 @@ def source_lines(hits):
             "standing": standing(c) if not law else "invented case" if "SYNTHETIC" in name else "law" if name.startswith("Cap.") else "court judgment",
             "binding": binding(c) if not law else name.startswith("Cap.")})
         x["scan"] = max(filter(None, (x["scan"], c.get("scan"))), key=len, default=None)      # the longer one says that it is uncertain
-        where = c["section"] if law else clause_name(c["clause"]) + (f", named by {c['named_by']}" if c.get("named_by") else "")
+        where = c["section"] if law else clause_name(c["clause"]) + (f", named by {c['named_by']}" if c.get("named_by") else f", talks about {c['about']}" if c.get("about") else "")
         if where not in x["clauses"]:
             x["clauses"].append(where)
     return list(out.values())
 
 
 class App:
-    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None, repair=None, shorten=None):
+    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None, repair=None, shorten=None, work=None):
         """`root` is the run folder: encrypted matters and the log. `keys` is the key folder, with the saved access.
         generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}
         repair(question, hits, style, reply, failed) -> the same form, with the claims that failed corrected. None: no repair, see llm.ollama_repair.
+        work(request, reply=None, failed=()) -> the parts of a note, see jobs.Request and llm.ollama_job. With `reply` it is the one repair.
         shorten(sentences) -> {"lines": [{"source", "text"}]}, for the table of events, see llm.ollama_shorten.
         forget_model() empties the memory of the model server, see llm.forget.
         `backups` is a folder that gets a new backup after each withdrawal, because the older ones do not open any more."""
@@ -78,6 +79,7 @@ class App:
         self.key_folder, self.forget_model = KeyFolder(self.keys), forget_model
         self.gate, self._backup_due, self.last_backup = Gate(), False, None
         self.embedder, self.generate, self.repair, self.shorten, self.model, self.reranker = embedder, generate, repair, shorten, model_name, reranker
+        self.work = work
         self._lock = threading.RLock()  # every change of access or data, and every release of an answer, holds it
         self._one_withdrawal = threading.Lock()         # taken before the other lock, never after it
         self._model, self._writing, self._held, self.model_wait = threading.Condition(), 0, 0, 300      # answers now at the model; withdrawals that hold new ones; seconds
@@ -353,7 +355,11 @@ class App:
                 keep = [i for i, c in enumerate(m["chunks"]) if include_superseded or not c["superseded"]]
                 index = self._index[key] = CachedIndex([m["chunks"][i] for i in keep], m["vecs"][keep])
                 index.reader, index.unread = m["reader"], m["unread"]
-                index.named = (m["links"] if "links" in m else links.find(m["chunks"]))["named"]        # a run folder from before has none
+                found = m["links"] if "links" in m else links.find(m["chunks"])         # a run folder from before has none
+                index.named, index.about = found["named"], {}
+                for letter, meant in found["about"].items():        # clause -> the papers of either side that talk about it
+                    for clause, unsure in meant:
+                        index.about.setdefault(clause, []).append((letter, unsure))
                 index.first = {}                # one chunk of each passage: a link never leads to a paper that this question may not use
                 for c in index.chunks:
                     index.first.setdefault(c["pid"], c)
@@ -412,7 +418,7 @@ class App:
         return [{"number": c["doc_no"], "doc": d, "version": c.get("paper_version"), "date": c["eff_from"], "author": c.get("author"),
                  "standing": standing(c), "binding": binding(c), "unread": unread.get(d), "scan": scan.get(d)} for d, c in first.items()]
 
-    def retrieve(self, matter, question, top_matter=5, top_authority=3, include_superseded=False):
+    def retrieve(self, matter, question, top_matter=5, top_authority=3, include_superseded=False, law_limit=True):
         def best(index, top, fetch, limit=None):
             if top < 1:
                 return []
@@ -424,11 +430,50 @@ class App:
         hits = links.follow(fill(best(index, most, max(20, most)), top_matter, room, most), index.named, index.first, room, most)
         law, named = self._law_index(), self._named_law(question)
         if not named:
-            return hits + best(law[None], top_authority, 12, getattr(self.embedder, "law_limit", None))
+            return hits + best(law[None], top_authority, 12, getattr(self.embedder, "law_limit", None) if law_limit else None)
         # Only the chapters and cases named in the question. One that we do not hold gives nothing, so the system
         # refuses instead of answering from an unrelated ordinance or case. Several of them take turns.
         per_cap = [best(law[c], top_authority, 12) for c in named if c in law]
         return hits + [h for rank in zip(*(p + [None] * (top_authority - len(p)) for p in per_cap)) for h in rank if h][:max(top_authority, len(per_cap))]
+
+    # ---- what a job reads (F14) ------------------------------------------------------------------------------------------
+    def _for_job(self, job, matter, topic):
+        """The passages of a job, the most important ones first. None of them is an old draft."""
+        index = self._matter_index(matter, False)
+        first = list(index.first.values())
+        if job == "advice":                         # the lawyer asks for the law: more places, no limit, and less room for the papers
+            return self.retrieve(matter, topic, 2, 5, law_limit=False)
+        if job == "issues":
+            agreed = sorted((c for c in first if jobs.agreement(c)), key=lambda c: not c["clause"])        # the title page of an agreement last
+            sides = [[c for c in first if jobs.fits_rule(rule, c)] for rule in ("ours", "theirs")]
+            return jobs.in_turn(agreed, *sides, [c for c in first if c.get("author") == "neither" and not jobs.agreement(c)])
+        if job == "chronology":
+            return [index.first[pid] for pid in dict.fromkeys(r["pid"] for r in self._events(matter)[0])]
+        ranked = search_cached(topic, index, self.embedder, len(first))
+        numbers = [n for m in PLACE_RE.finditer(norm(topic)) if (found := place_numbers(m))[0] in links.CLAUSE_KINDS for n, _ in found[1]]
+        if numbers:
+            papers = links.by_clause([c for c in first if jobs.agreement(c)])
+            blocks = [paper[at][1] for n in numbers for paper in papers.values() if (at := links.place(paper, n)) is not None]
+            if not blocks:
+                raise jobs.NoClause(f"no current agreement of this matter has a clause {', '.join(numbers)}")
+            rank = {c["pid"]: i for i, c in enumerate(ranked)}
+            blocks = sorted(blocks, key=lambda b: rank[b[0]["pid"]]) if len(numbers) == 1 else blocks
+        else:
+            blocks = [[c] for c in ranked if jobs.agreement(c) and c["clause"]][:1] or [[c] for c in ranked if jobs.agreement(c)][:1]
+        main = [p for b in blocks[:3] for p in b]
+        out = {p["pid"]: p for p in main}
+        named = [(p, target) for p in main for target, _ in sorted(index.named.get(p["pid"], ()), key=lambda t: not t[1]) if target in index.first]
+        for p, target in named[:links.MORE]:
+            out.setdefault(target, {**index.first[target], "named_by": f"clause {p['clause']}" if p["clause"] else "the paper itself"})
+        for p in main:
+            for letter, unsure in index.about.get(p["pid"], ()):
+                if letter in index.first:
+                    out.setdefault(letter, {**index.first[letter], "about": f"{clause_name(p['clause'])}{', please check which agreement it means' if unsure else ''}"})
+        for rule in ("ours", "theirs"):             # no paper of this side names the clause: then the best one with the same subject
+            if main and not any(jobs.fits_rule(rule, c) for c in out.values()):
+                about = set().union(*(jobs.subject(p, "" if numbers else topic) for p in main))
+                out.update({c["pid"]: {**c, "about": "the same subject"} for c in [c for c in ranked if jobs.fits_rule(rule, c) and about & set(tok(body(c)))][:1]})
+        return list(out.values())
 
     def _named_law(self, question):
         """The chapters and cases that a question names, also those that we do not hold."""
@@ -507,12 +552,15 @@ class App:
         return f.result()
 
     # ---- the request --------------------------------------------------------------------------------------------
-    def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3, show=None, stop=None):
-        """One matter for each request.
+    def ask(self, user, matter, question, include_superseded=False, top_matter=5, top_authority=3, show=None, stop=None, job=None):
+        """One matter for each request. `job` is None for a plain question, or one of jobs.JOBS: then `question` is its clause, topic or question.
         show(source_lines) is called before the model starts, after another access check and with its own log record.
         stop is a threading.Event. When it is set, the request ends at once with Stopped, also while the model is writing."""
         fingerprint = self.key_folder.fingerprint
-        who = {**self._names(user, matter), "q": fingerprint("question", question)}
+        if job and job not in jobs.JOBS:
+            raise ValueError(f"there is no such job. The jobs are {', '.join(jobs.JOBS)}")
+        asked, lang, form, left, table = f"/{job} {question}".strip() if job else question, question_language(question), None, 0, None
+        who = {**self._names(user, matter), "q": fingerprint("question", asked), **({"job": job} if job else {})}
         try:
             with self._lock:
                 self.gate.check(user, matter)   # one matter per request: no cross-matter or aggregate questions
@@ -551,11 +599,22 @@ class App:
                 and all(m in self._styles and self._style_fits(m, matter, user) for m in styles_used) \
                 and (not given or {*map(practice_pack.key_of, given)} <= {*map(practice_pack.key_of, self._usable(team, matter, user))})
         try:
-            hits = self.retrieve(matter, question, top_matter, top_authority, include_superseded)
+            hits = self._for_job(job, matter, question) if job else self.retrieve(matter, question, top_matter, top_authority, include_superseded)
             with self._lock:
                 pack = self._usable(team, matter, user)
-            given = practice_pack.fitting(pack, question, [body(h) for h in hits], question_language(question))
+            given = practice_pack.fitting(pack, question, [body(h) for h in hits], lang)
             style = "\n".join([style, *practice_pack.as_style(given), *([practice_pack.NAMES] if given or styles_used else [])])
+            if job:
+                form = jobs.form(job, lang, pack, team)
+                given = [*(given if job != "chronology" else []), *form.items]
+            if job == "chronology":
+                write_date, item = jobs.date_form(pack, lang)
+                given += [item] * bool(item)
+                table = jobs.chronology(*self._events(matter), {h["pid"]: h for h in hits}, form, write_date)
+            elif job:
+                request = jobs.Request(form, question, hits, style)
+                hits, left = request.hits, request.left
+                who["left_out"] = left
             if show:
                 with self._lock:                # the check and the record are one step. The screen comes after it, because it can be slow
                     if not allowed():
@@ -563,27 +622,37 @@ class App:
                         raise withheld()
                     self.audit.append(**who, outcome="sources_shown", sources=sources())
                 show(source_lines(hits))
-            go_on, reply = at_the_model(lambda: self.generate(question, hits, style))
-            kept, dropped = verify(reply, hits, self._laws_held()) if go_on else ([], [])
+            check = (lambda reply: jobs.check(reply, form, hits, self._laws_held())) if job else (lambda reply: verify(reply, hits, self._laws_held()))
+            if job == "chronology":             # code writes it, without the model
+                go_on, reply, kept, dropped = True, None, table, []
+            else:
+                go_on, reply = at_the_model((lambda: self.work(request)) if job else lambda: self.generate(question, hits, style))
+                kept, dropped = check(reply) if go_on else ([], [])
             first, removed, repair = kept, len(dropped), {"repairs": 0}
-            failed = to_repair(kept, dropped, question_language(question))
+            failed = to_repair(kept, dropped, lang) if job != "chronology" else []
             # a refusal is the right answer to a question about a law that we do not hold
             unheld = (failed or not kept) and not_held(question, self._sections, self._cases, [c["parent"] for c in hits if c["kind"] != "authority"])
             if failed and self.repair and not unheld:
                 start = time.perf_counter()
                 try:                            # access is checked again before it starts
-                    go_on, reply = at_the_model(lambda: self.repair(question, hits, style, reply, failed))
+                    go_on, reply = at_the_model((lambda: self.work(request, reply, failed)) if job else lambda: self.repair(question, hits, style, reply, failed))
                     if go_on:
-                        kept, dropped = merge(kept, failed, verify(reply, hits, self._laws_held())[0], question_language(question))
+                        kept, dropped = merge(kept, failed, check(reply)[0], lang)
                 except Stopped:
                     raise
                 except Exception as e:          # it does not fit, or the model is down: the first answer stays as it is
                     repair["repair_error"] = type(e).__name__
                 repair.update(repairs=1 if go_on else 0, repair_seconds=round(time.perf_counter() - start, 2))
-            nearby = self.nearby(question, hits) if go_on and not kept and not unheld else []
+            nearby = self.nearby(question, hits) if go_on and not kept and not unheld and not job else []
+            if job and job != "chronology":
+                kept, terms = jobs.with_terms(jobs.arrange(kept, form), pack)
+                given = [*given, *terms]
         except Stopped:
             self.audit.append(**who, outcome="stopped")
             raise
+        except jobs.NoClause as e:
+            rec = self.audit.append(**who, outcome="refused", why="no such clause")
+            return {"answer": None, "audit_hash": rec["hash"], "hits": [], "dropped": [], "warnings": not_read, "message": f"{str(e)[0].upper()}{str(e)[1:]}."}
         except PermissionError:
             raise
         except Exception as e:                  # the model is down, or the matter was erased a moment ago
@@ -597,15 +666,15 @@ class App:
         with self._lock:
             still_ok = go_on and allowed()
             cited = {k["chunk"] for k in kept} if still_ok else set()
-            sealed = self.store.seal(matter, {"question": question, "answer": [{x: k[x] for x in ("text", "where", "quote")} for k in kept]}) if still_ok else None
+            sealed = self.store.seal(matter, {"question": asked, "answer": [{x: k[x] for x in ("text", "where", "quote", "part", "date") if x in k} for k in kept]}) if still_ok else None
             rec = self.audit.append(
                 **who, outcome="withheld" if not still_ok else "answered" if kept else "refused",
                 **({"nearby": [f"Cap. {n['cap']}, {n['section']}" for n in nearby]} if nearby and still_ok else {}),
                 sources=sources(cited), sealed=sealed, **repair, claims={"removed": removed, "repaired": removed - len(dropped), "lost": len(dropped)},
-                state={"team": team, "model": self.model, "prompt": PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
+                state={"team": team, "model": self.model, "prompt": jobs.PROMPT if job else PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
                        "reranker": getattr(self.reranker, "model_name", None), "index": version, "law": self._law_sha,
                        "reader": reader, "unread": [u["doc_no"] for u in unread], "old_drafts": include_superseded, "style": [fingerprint("matter", m) for m in styles_used],
-                       "pack": self._pack_print(pack),
+                       "pack": self._pack_print(pack), **({"form": form.team or "firm"} if job else {}),
                        "answer": fingerprint("answer", str([k["text"] for k in kept]))})
             if not still_ok:
                 raise withheld()
@@ -613,7 +682,21 @@ class App:
                "warnings": not_read + sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
         if repair["repairs"]:
             out |= {"first": first, "repair": {**rec["claims"], "seconds": repair["repair_seconds"]}}
+        if job:
+            out["note"] = self._note(matter, form, len(hits), left)
         return out if kept else {**out, "message": NO_ANSWER, **({"nearby": nearby} if nearby else {})}
+
+    def _note(self, matter, form, read, left):
+        """What the screen needs beside the lines of a note: its headings, whose form it is, and what is not there at all."""
+        with self._lock:
+            index = self._matter_index(matter, False)
+            papers = {c["doc"]: c for c in [*index.first.values(), *({"kind": "matter", **u} for u in index.unread if not u["superseded"])]}
+            dated = {r["doc"] for r in self._events(matter)[0]} if form.job == "chronology" else set()
+        rules = {k: jobs.PARTS[k].rule for k, _ in form.parts}
+        absent = {k: jobs.say(rule, form.lang) for k, rule in rules.items() if rule in ("ours", "theirs") and not any(jobs.fits_rule(rule, c) for c in papers.values())}
+        return {"job": form.job, "title": form.title, "lang": form.lang, "parts": form.parts, "team": form.team, "partner": next((p for p, t in PARTNERS.items() if t == form.team), None),
+                "read": read, "left": left, "absent": absent, "decide": [k for k, rule in rules.items() if rule == "lawyer"],
+                "papers": len(papers), "dated": len(dated), "undated": sorted(d for d in papers if d not in dated) if form.job == "chronology" else []}
 
     def _passage(self, c):
         """The fingerprint of a passage, without our label: it holds the name of the paper, and the firm may have renamed its file."""
@@ -624,6 +707,8 @@ class App:
         which = {"chunk": c["id"]} if c["kind"] == "authority" else {"document": c["doc_no"], "clause": c["clause"]}
         if c.get("named_by"):
             which["named_by"] = c["named_by"]
+        if c.get("about"):
+            which["about"] = c["about"]
         return {**which, "fp": self._passage(c), "kind": c["kind"], "version": c["eff_from"], "superseded": c["superseded"], "flagged": c["flagged"]}
 
     # ---- changes ------------------------------------------------------------------------------------------------

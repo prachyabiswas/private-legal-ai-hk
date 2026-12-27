@@ -19,7 +19,7 @@ _LIST_RE = re.compile(r"^[\s,、]*(?:and|or|及|和|或)?[\s,、]*$", re.I)
 _OF_ANOTHER_RE = re.compile(r"^\s*(?:\(\w{1,5}\)\s*)*,?\s*(?:of|to|in|under)\s+(?!this\b|these\b|the\s+(?:present\s+)?(?:agreement|contract)\b)(?:the\b|that\b|such\b|any\b|an?\b|its\b|each\b|[A-Z])")
 _OF_A_LAW_RE = re.compile(r"^\s*(?:\(\w{1,5}\)\s*)*,?\s*(?:of|to|in|under)\s+(?:the\s+)?[^.;]{0,80}?\b(?:Ordinance|Act|Code|Rules?|Regulations?|Law|Cap\.)")
 _AFTER_A_LAW_RE = re.compile(r"(?:Ordinance|\bAct|Cap\.\s*\w+|條例|規則|章|法)[\s,，)）》」]*$")
-_KINDS = ("s", "clause", "art", "條")
+CLAUSE_KINDS = ("s", "clause", "art", "條")
 
 
 def _names(text):
@@ -31,13 +31,13 @@ def _names(text):
         first = bool(_FIRST_RE.search(ahead)) and (not re.search(r"[除受在按照限於]$", ahead) or bool(_FIRST_ZH_AFTER_RE.search(after))) \
             or before is not None and bool(_LIST_RE.match(text[before:m.start()]))
         before = m.end() if first else None
-        if kind not in _KINDS or _AFTER_A_LAW_RE.search(ahead) or _OF_A_LAW_RE.match(after):
+        if kind not in CLAUSE_KINDS or _AFTER_A_LAW_RE.search(ahead) or _OF_A_LAW_RE.match(after):
             continue
         for n, _ in numbers:
             yield n, first, bool(_OF_ANOTHER_RE.match(after))
 
 
-def _blocks(chunks):
+def by_clause(chunks):
     """{paper: [(clause, [its passages])]}, in the order of the paper."""
     out, seen = {}, set()
     for c in chunks:
@@ -52,7 +52,7 @@ def _blocks(chunks):
     return out
 
 
-def _find(blocks, number, near=0):
+def place(blocks, number, near=0):
     """The place of the clause with this number. "Section 10" is 10.1 if the paper has only 10.1, 10.2 and so on. An exhibit can count from
     one again, so the closest one counts."""
     for fits in (lambda c: c == number, lambda c: c.startswith(number + ".")):
@@ -64,7 +64,7 @@ def _find(blocks, number, near=0):
 
 def find(chunks):
     """{"named": {passage: [[passage, first]]}, "about": {passage: [[passage, please check]]}} for all papers of one matter."""
-    papers, named, about = _blocks(chunks), {}, {}
+    papers, named, about = by_clause(chunks), {}, {}
     current = [blocks for blocks in papers.values() if (c := blocks[0][1][0]).get("author") == "neither" and not c["superseded"] and any(n for n, _ in blocks)]
     for blocks in papers.values():
         letter = blocks[0][1][0].get("author") != "neither"
@@ -73,12 +73,12 @@ def find(chunks):
             for p in passages:
                 for number, strong, of_another in _names(norm(p["parent"][len(p["label"]):])):
                     if letter:
-                        meant = [(b, at) for b in current if (at := _find(b, number)) is not None]
+                        meant = [(b, at) for b in current if (at := place(b, number)) is not None]
                         for b, at in meant:
                             row = [b[at][1][0]["pid"], len(meant) > 1]
                             if row not in about.setdefault(p["pid"], []):
                                 about[p["pid"]].append(row)
-                    at = None if of_another else _find(blocks, number, i)
+                    at = None if of_another else place(blocks, number, i)
                     if at is None or at == i or clause and (clause.upper() + ".").startswith(number + "."):       # itself, or the article it stands in
                         continue
                     (first if strong else weak[p["pid"]])[blocks[at][1][0]["pid"]] = True

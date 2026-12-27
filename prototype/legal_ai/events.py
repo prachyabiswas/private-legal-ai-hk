@@ -11,6 +11,7 @@ from .verify import body, verify, wrong_language
 _SHORT = r"(?<!\bNo)(?<!\bNos)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bDr)(?<!\bCo)(?<!\bCap)(?<!\bSt)(?<!\bv)(?<!\bs)(?<!\bss)(?<!\bcl)(?<!\bart)(?<!\bpara)(?<!\bRe)(?<!\bEx)(?<!\b[A-Z])"
 END_RE = re.compile(rf"{_SHORT}[.;!?](?:[\"”’)\]])*\s+(?=[A-Z\"“‘(\[\d\u4e00-\u9fff])|[。；！？][」』）]*")
 NUMBER_RE = re.compile(r"[\d.()\s]*")
+POINT_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3})*\.\s*(?=[A-Z\u4e00-\u9fff])")       # "3. Completion took place": the number is that of the point
 # "on 30 April 2025" says when something happens. "Dated 30 April 2025" at the top is the date of the paper itself
 WHEN_RE = re.compile(r"\b(?:on|by|until|till|from|before|after|since|for|of|to|and|between|than|is|was|於|在|由|至|到)\s*$|[於在由至到為]$", re.I)
 TITLE_RE = re.compile(r"\[Document: (.+?)(?:, (?:clause \S+|\w+, para\. \S+))?\] $")
@@ -42,7 +43,7 @@ def find(chunks):
         if c["superseded"] or c["pid"] in seen:
             continue
         seen.add(c["pid"])
-        for s in sentences(body(c)):
+        for s in (POINT_RE.sub("", s) for s in sentences(body(c))):
             for n, (day, words) in enumerate(full_dates(s)):
                 own = not n and not c.get("clause") and dated.get(c["doc"], day) == day and not WHEN_RE.search(s[:s.index(words)])
                 dated.setdefault(c["doc"], day)

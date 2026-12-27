@@ -8,6 +8,10 @@
 Then type a question, or a command:
   /as amy.wong M-2025-014     work as this lawyer on this matter
   /as partner.ma              a partner needs no matter: partner.ma, partner.dr, partner.emp, partner.ip or risk.partner
+  /risk <clause or topic>     a risk note, such as /risk clause 9.2. The four jobs have fixed parts, in the form of the team if it has one
+  /advice <question>          an advice note: here the law gets the most room
+  /issues                     the issues between the two sides. In Chinese: /issues 中文
+  /chronology                 every sentence with a full date in the current papers. It needs no model. In Chinese: /chronology 中文
   /old <question>             the same, with superseded drafts included and marked
   /during <command> | <question>    asks the question and runs the command while the answer is being written
   /papers                     the papers of this matter: version, date, author and status
@@ -38,11 +42,12 @@ from concurrent.futures import Future
 from http.client import HTTPException
 from pathlib import Path
 
-from legal_ai.app import App, Stopped, clause_name
+from legal_ai import events, jobs
+from legal_ai.app import TEAM_STYLES, App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
 from legal_ai.practice_pack import NoteRefused
-from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_repair, ollama_shorten
+from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_job, ollama_repair, ollama_shorten
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
 
@@ -68,6 +73,23 @@ def quote_only(question, hits, style=""):
             if len(s) > 24 and cover > best[0]:
                 best = (cover, {"text": s, "source": f"S{i}", "quote": s})
     return {"claims": [best[1]] if best[1] else []}
+
+
+def quote_only_job(request, reply=None, failed=()):
+    """The stand-in for the jobs: it fills only the parts that have a rule for their quote, with a sentence of a source. No advice of its own."""
+    time.sleep(quote_only.wait)
+    note = {}
+    for key in request.keys:
+        rule = jobs.PARTS[key].rule
+        if rule in ("any", "lawyer"):
+            continue
+        for i, h in enumerate(request.hits, 1):
+            said = [s for s in events.sentences(h["parent"][len(h["label"]):]) if len(s) > 24 and jobs.fits_rule(rule, h, s)]
+            if said and not h["flagged"] and jobs.fits_rule(rule, h):
+                quote = max(reversed(said), key=lambda s: len(set(tok(s)) & set(tok(request.topic))))       # the last one, if none has a word of the request
+                note[key] = [{"text": quote, "source": f"S{i}", "quote": quote}]
+                break
+    return {"rows": [note]} if request.form.job == "issues" else note
 
 
 def start_again(a):
@@ -101,7 +123,8 @@ def build(a):
         app = App(a.run_dir, a.key_dir, emb, gen, "quote-only" if a.llm == "none" else a.model, rer,
                   None if a.llm == "none" else lambda: forget(a.model, a.host), a.backup_dir,
                   None if a.llm == "none" or a.no_repair else lambda q, h, s, reply, failed: ollama_repair(q, h, s, reply, failed, a.model, a.host),
-                  None if a.llm == "none" else lambda sentences: ollama_shorten(sentences, a.model, a.host))
+                  None if a.llm == "none" else lambda sentences: ollama_shorten(sentences, a.model, a.host),
+                  quote_only_job if a.llm == "none" else lambda request, reply=None, failed=(): ollama_job(request, reply, failed, a.model, a.host))
     except (FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder) as e:
         sys.exit(f"REFUSED: {e}")
     print("Loading the dataset ...")
@@ -154,18 +177,48 @@ def describe(version, author, standing, binding, scan=None):
     return f"version {version}, from {who}, {standing}: {'BINDING' if binding else 'not binding'}{', ' + scan if scan else ''}"
 
 
+def source_of(c):
+    paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'], c['scan'])}" if c["standing"] else ""
+    return f"    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'}){paper}\n    quote:  \"{c['quote'][:200]}\""
+
+
+def show_note(r):
+    """The headings and their order come from the code, never from the model."""
+    note, lines = r["note"], r["answer"] or []
+    whose = f"in the form of the {TEAM_STYLES[note['team']].split(':')[0]} team, approved by {note['partner']}" if note["team"] else "in the form of the firm. There is no form of the team that may be used here"
+    print(f"  {note['title']}, {whose}")
+    if note["job"] == "chronology":
+        print(f"  {len(lines)} events from {note['dated']} of {note['papers']} current papers" + (f". No full date in: {', '.join(note['undated'])}" if note["undated"] else ""))
+        names = dict(note["parts"])
+        for n, c in enumerate(lines, 1):
+            marks = "".join(f"  [{m}]" for m in (c["scan"], "warning: this paper holds invisible text or an order to the AI" if c["flagged"] else None) if m)
+            print(f"\n  {n}. {names.get('date', 'Date')}: {c['date']}\n     {names['event']}: {c['text']}\n     {names.get('paper', 'Paper')}: {c['where'].removeprefix('Document: ')}{marks}")
+        return
+    print(f"  {note['read']} passages were read, and {note['left']} did not fit")
+    for row in sorted({c["row"] for c in lines}) or [0]:
+        for key, heading in note["parts"]:
+            here = [c for c in lines if (c["row"], c["part"]) == (row, key)]
+            number = f"{row + 1}. " if note["job"] == "issues" and key == note["parts"][0][0] else ""
+            print(f"\n  {number}{heading.upper()}" + (f" ({jobs.say('decide', note['lang'])})" if key in note["decide"] else ""))
+            for c in here:
+                print(f"  {c['text']}\n{source_of(c)}")
+            if not here:
+                print(f"  {note['absent'].get(key) or jobs.say('empty', note['lang'])}")
+    print()
+
+
 def show(r):
-    if not r["answer"]:
+    if r.get("note"):
+        show_note(r)
+    elif not r["answer"]:
         print("  " + r["message"])
     if near := r.get("nearby"):
         print("  Law that may fit, not used for an answer:")
         for n in near:
             print(f"    Cap. {n['cap']}, {n['section']}: {n['heading']}")
         print("  Name the section in your question, or ask with /advice.")
-    for c in r["answer"] or []:
-        old = "  [OLD DRAFT, NOT CURRENT]" if c["superseded"] else ""
-        paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'], c['scan'])}" if c["standing"] else ""
-        print(f"  {c['text']}{old}\n    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'}){paper}\n    quote:  \"{c['quote'][:200]}\"")
+    for c in (r["answer"] or []) if not r.get("note") else []:
+        print(f"  {c['text']}{'  [OLD DRAFT, NOT CURRENT]' if c['superseded'] else ''}\n{source_of(c)}")
     if fixed := r.get("repair"):
         print(f"  {fixed['removed']} claim{'' if fixed['removed'] == 1 else 's'} failed the citation check: {fixed['repaired']} corrected by the model, {fixed['lost']} left out ({fixed['seconds']:.1f} s)"
               if fixed["removed"] else f"  the model was asked again for the language of the question ({fixed['seconds']:.1f} s)")
@@ -183,6 +236,8 @@ def audit(app, user, code):
     print(f"  model {st.get('model')}, prompt {st.get('prompt')}, embedder {st.get('embedder')}, reranker {st.get('reranker')}, team {st.get('team')}")
     print(f"  index version {str(st.get('index'))[:12]}, law version {str(st.get('law'))[:12]}, read with {st.get('reader')}")
     print(f"  log unbroken: {r['chain_valid']}, this record unchanged: {r['record_valid']}, matter erased later: {r['matter_revoked']}")
+    if r.get("job"):
+        print(f"  job: {r['job']}{', in the form of ' + st['form'] if 'form' in st else ''}{', passages that did not fit: ' + str(r['left_out']) if 'left_out' in r else ''}")
     if "repairs" in r:
         c = r["claims"]
         print(f"  repairs: {r['repairs']}{' (' + str(r['repair_seconds']) + ' s)' if r['repairs'] else ''}, claims removed {c['removed']}, repaired {c['repaired']}, lost {c['lost']}")
@@ -194,7 +249,7 @@ def audit(app, user, code):
         print(f"  request {r['request']}: {seen}{', and then the answer was withheld' if r['sources_seen'] and r['outcome'] == 'withheld' else ''}")
     for s in r.get("sources", []):
         what = s["chunk"] if s["kind"] == "authority" else f"document {s['document']}, {clause_name(s['clause'])}{' (' + s['name'] + ')' if 'name' in s else ''}"
-        what += f", named by {s['named_by']}" if s.get("named_by") else ""
+        what += f", named by {s['named_by']}" if s.get("named_by") else f", talks about {s['about']}" if s.get("about") else ""
         print(f"    {'cited ' if s['cited'] else 'read  '}{what}, dated {s['version'] or 'unknown'}, fingerprint {s['fp'][:12]}: {s['check']}")
     if r.get("nearby"):
         print(f"  no answer. Shown as law that may fit: {'; '.join(r['nearby'])}")
@@ -207,7 +262,7 @@ def audit(app, user, code):
             sealed = app.open_sealed(user, code)
             print(f"  sealed question: {sealed['question']}")
             for c in sealed["answer"]:
-                print(f"  sealed answer: {c['text'][:300]}")
+                print(f"  sealed answer: {c['date'] + ': ' if 'date' in c else c['part'] + ': ' if 'part' in c else ''}{c['text'][:300]}")
         except PermissionError as e:
             print(f"  sealed question and answer: {e}")
 
@@ -274,6 +329,8 @@ class Demo:
             return True
         if cmd == "/during":
             self.during(rest)
+        elif cmd[1:] in jobs.JOBS and cmd[0] == "/":
+            self.guard(lambda: self.question(rest.strip(), job=cmd[1:]))
         elif cmd == "/old" or cmd and not cmd.startswith("/"):
             self.guard(lambda: self.question(rest if cmd == "/old" else line, old=cmd == "/old"))
         elif cmd:
@@ -322,13 +379,17 @@ class Demo:
         if not bar or not question or cmd not in MEANWHILE:
             print(f"  /during <command> | <question>. The command is one of {', '.join(MEANWHILE)}")
             return
-        self.guard(lambda: self.question(question, meanwhile=lambda: self.guard(lambda: self.wait(lambda: self.command(cmd, args.strip())))))
+        job, _, rest = question.partition(" ")
+        job, question = (job[1:], rest.strip()) if job.startswith("/") and job[1:] in jobs.JOBS else (None, question)
+        self.guard(lambda: self.question(question, job=job, meanwhile=lambda: self.guard(lambda: self.wait(lambda: self.command(cmd, args.strip())))))
 
-    def question(self, question, old=False, meanwhile=None):
+    def question(self, question, old=False, meanwhile=None, job=None):
         if not self.matter:
             print(f"  {self.user} opens audit records with /audit <code>. For a question, sign in with /as <lawyer> <matter>" if self.user else
                   "  Nobody is signed in. Use /as <lawyer> <matter>")
             return
+        if job in ("risk", "advice") and not question:
+            raise ValueError("name the clause or the topic: /risk clause 9.2" if job == "risk" else "write the question: /advice Can a contract limit liability for negligence?")
         user, matter, start, shown, stop = self.user, self.matter, time.perf_counter(), threading.Event(), threading.Event()
 
         def show_sources(lines):
@@ -336,12 +397,12 @@ class Demo:
             for x in lines:
                 what = f"document {x['document']}, {x['name']}" if x["kind"] == "matter" else x["name"]
                 how = describe(x["version"], x["author"], x["standing"], x["binding"], x["scan"]) if x["kind"] == "matter" else f"{x['standing']}: {'BINDING' if x['binding'] else 'not binding'}"
-                print(f"    {what}: {('; ' if any('named by' in c for c in x['clauses']) else ', ').join(x['clauses'])}. Dated {x['date'] or 'unknown'}, {how}")
-            print("  The answer is being written ...")
+                print(f"    {what}: {('; ' if any('named by' in c or 'talks about' in c for c in x['clauses']) else ', ').join(x['clauses'])}. Dated {x['date'] or 'unknown'}, {how}")
+            print("  The answer is being written ..." if job != "chronology" else "")
             shown.set()
 
         def ask():
-            return self.app.ask(user, matter, question, include_superseded=old, show=show_sources, stop=stop)
+            return self.app.ask(user, matter, question, include_superseded=old, show=show_sources, stop=stop, job=job)
         quote_only.wait = WAIT if meanwhile else 0
         try:
             if meanwhile:
@@ -388,7 +449,7 @@ class Demo:
         elif what:
             raise ValueError("/pack shows the pack, and /pack approve approves it")
         else:
-            items, titles = app.pack(self.user), {"headings": "headings, for the fixed jobs later", "term": "terms", "party": "words for the parties", "dates": "form of a date", "amounts": "form of an amount"}
+            items, titles = app.pack(self.user), {"headings": "headings of the notes, for /risk, /advice and /chronology", "term": "terms", "party": "words for the parties", "dates": "form of a date", "amounts": "form of an amount"}
             for part, title in titles.items():
                 print(f"  {title}:" + ("" if any(i["what"] == part for i in items) else " none"))
                 for i in (i for i in items if i["what"] == part):

@@ -102,16 +102,16 @@ def load(model=MODEL, host=HOST, timeout=300):
     return time.perf_counter() - start
 
 
-def post(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
+def post(messages, model=MODEL, host=HOST, fmt=None, timeout=600, answer=MAX_ANSWER):
     """One request. Returns Ollama's whole reply, with its counts and times."""
     body = {"model": model, "stream": False, "messages": messages,
             "think": False,                         # Qwen3.5 thinks by default: slow, and it fills the context
             "truncate": False, "shift": False,      # a prompt that does not fit is an error, never cut
-            "options": OPTIONS}
+            "options": {**OPTIONS, "num_predict": answer}}
     if fmt:
         body["format"] = fmt
     reply = _chat_request(body, host, timeout)
-    if reply.get("done_reason") == "length" and reply.get("eval_count", MAX_ANSWER) < MAX_ANSWER:
+    if reply.get("done_reason") == "length" and reply.get("eval_count", answer) < answer:
         raise PromptTooLong()                       # the context was full before the answer was finished
     return reply
 
@@ -165,6 +165,12 @@ def _reply(raw):
 
 def ollama_generate(question, sources, style="", model=MODEL, host=HOST, ask=chat):
     return _reply(ask(build_messages(question, sources, style), model, host, SCHEMA))
+
+
+def ollama_job(request, reply=None, failed=(), model=MODEL, host=HOST, ask=post):
+    """The parts of a note. With `reply`: the one repair, in the same conversation. See jobs.Request."""
+    out = ask(request.messages(reply, failed), model, host, request.schema(repair=reply is not None), answer=request.answer)
+    return _reply(out["message"]["content"])
 
 
 SHORTEN = (

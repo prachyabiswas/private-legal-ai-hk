@@ -18,10 +18,10 @@ from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
 from .ingest import CITE_RE, make_chunks, norm, question_language
-from .names import beyond_the_matter, named_cases
+from .names import beyond_the_matter, named_cases, not_held, sections
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .seed import reader_version
-from .verify import binding, body, standing, verify
+from .verify import binding, body, merge, standing, to_repair, verify
 
 PROMPT_VERSION = "v5"
 NO_ANSWER = "No verifiable source found. I cannot answer this."
@@ -64,22 +64,23 @@ def source_lines(hits):
 
 
 class App:
-    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None):
+    def __init__(self, root, keys, embedder, generate, model_name="local-llm", reranker=None, forget_model=None, backups=None, repair=None):
         """`root` is the run folder: encrypted matters and the log. `keys` is the key folder, with the saved access.
         generate(question, hits, style) -> {"claims": [{"text", "source", "quote"}]}
+        repair(question, hits, style, reply, failed) -> the same form, with the claims that failed corrected. None: no repair, see llm.ollama_repair.
         forget_model() empties the memory of the model server, see llm.forget.
         `backups` is a folder that gets a new backup after each withdrawal, because the older ones do not open any more."""
         self.root, self.keys = safe_folders(root, keys)
         self.backups = self._safe_backup(backups, among=True) if backups else None
         self.key_folder, self.forget_model = KeyFolder(self.keys), forget_model
         self.gate, self._backup_due, self.last_backup = Gate(), False, None
-        self.embedder, self.generate, self.model, self.reranker = embedder, generate, model_name, reranker
+        self.embedder, self.generate, self.repair, self.model, self.reranker = embedder, generate, repair, model_name, reranker
         self._lock = threading.RLock()  # every change of access or data, and every release of an answer, holds it
         self._one_withdrawal = threading.Lock()         # taken before the other lock, never after it
         self._model, self._writing, self._held, self.model_wait = threading.Condition(), 0, 0, 300      # answers now at the model; withdrawals that hold new ones; seconds
         self._index = {}                # (matter, include_superseded) -> CachedIndex, dropped on erasure
         self.authority = {"chunks": [], "vecs": []}     # vecs: one array per added file
-        self._law, self._law_sha, self._cases = None, sha(""), {}     # cases: number -> name
+        self._law, self._law_sha, self._cases, self._sections = None, sha(""), {}, {}     # cases: number -> name. sections: law -> its numbers
         self._styles = {}               # closed matter -> team
         self._ended = Counter()         # lawyer -> how many sessions were ended. An answer belongs to the session it was asked in
         self._seeded = []               # which first lists of lawyers were taken in
@@ -214,6 +215,7 @@ class App:
                 self._law = {None: CachedIndex(ch, v)}
                 self._law.update({cap: CachedIndex([ch[i] for i in ix], v[ix]) for cap, ix in pick.items() if cap})
                 self._cases = {c["cap"]: m[1] for c in ch if (m := re.match(r"\[(?:SYNTHETIC CASE )?(.+? v .+?) \[\d{4}\]", c["label"]))}
+                self._sections = {cap: set().union(*(sections(ch[i].get("section", "")) for i in ix)) for cap, ix in pick.items() if cap}
                 self._law_sha = sha("".join(sha(c["id"] + c["text"]) for c in ch))
             return self._law
 
@@ -361,11 +363,13 @@ class App:
         def withheld():
             return PermissionError(f"access of {user} to {matter} ended during the request; the answer was withheld")
 
-        def write():
-            with self._at_the_model():
-                with self._lock:
-                    go_on = allowed() and not (stop and stop.is_set())      # after the wait, so that no prompt of a withdrawn matter follows the clearing
-                return go_on, self.generate(question, hits, style) if go_on else None
+        def at_the_model(call):
+            def write():
+                with self._at_the_model():
+                    with self._lock:
+                        go_on = allowed() and not (stop and stop.is_set())      # after the wait, so that no prompt of a withdrawn matter follows the clearing
+                    return go_on, call() if go_on else None
+            return self._until_stopped(write, stop) if stop else write()
 
         def allowed():                          # hold the lock. Access may have changed since the question was asked
             return self._may_open(user, matter) and self.store.blob_sha256(matter) == version and session == self._ended[user] \
@@ -379,8 +383,22 @@ class App:
                         raise withheld()
                     self.audit.append(**who, outcome="sources_shown", sources=sources())
                 show(source_lines(hits))
-            go_on, reply = self._until_stopped(write, stop) if stop else write()
+            go_on, reply = at_the_model(lambda: self.generate(question, hits, style))
             kept, dropped = verify(reply, hits, self._laws_held()) if go_on else ([], [])
+            first, removed, repair = kept, len(dropped), {"repairs": 0}
+            failed = to_repair(kept, dropped, question_language(question))
+            # a refusal is the right answer to a question about a law that we do not hold
+            if failed and self.repair and not not_held(question, self._sections, self._cases, [c["parent"] for c in hits if c["kind"] != "authority"]):
+                start = time.perf_counter()
+                try:                            # access is checked again before it starts
+                    go_on, reply = at_the_model(lambda: self.repair(question, hits, style, reply, failed))
+                    if go_on:
+                        kept, dropped = merge(kept, failed, verify(reply, hits, self._laws_held())[0], question_language(question))
+                except Stopped:
+                    raise
+                except Exception as e:          # it does not fit, or the model is down: the first answer stays as it is
+                    repair["repair_error"] = type(e).__name__
+                repair.update(repairs=1 if go_on else 0, repair_seconds=round(time.perf_counter() - start, 2))
         except Stopped:
             self.audit.append(**who, outcome="stopped")
             raise
@@ -400,7 +418,7 @@ class App:
             sealed = self.store.seal(matter, {"question": question, "answer": [{x: k[x] for x in ("text", "where", "quote")} for k in kept]}) if still_ok else None
             rec = self.audit.append(
                 **who, outcome="withheld" if not still_ok else "answered" if kept else "refused",
-                sources=sources(cited), sealed=sealed, dropped=len(dropped),
+                sources=sources(cited), sealed=sealed, **repair, claims={"removed": removed, "repaired": removed - len(dropped), "lost": len(dropped)},
                 state={"team": team, "model": self.model, "prompt": PROMPT_VERSION, "embedder": getattr(self.embedder, "name", "?"),
                        "reranker": getattr(self.reranker, "model_name", None), "index": version, "law": self._law_sha,
                        "reader": reader, "unread": [u["doc_no"] for u in unread], "old_drafts": include_superseded, "style": [fingerprint("matter", m) for m in styles_used],
@@ -409,6 +427,8 @@ class App:
                 raise withheld()
         out = {"answer": kept or None, "audit_hash": rec["hash"], "hits": hits, "dropped": dropped,
                "warnings": not_read + sorted({f"{h['doc']}: holds invisible text or text that looks like an instruction to the AI" for h in hits if h["flagged"]})}
+        if repair["repairs"]:
+            out |= {"first": first, "repair": {**rec["claims"], "seconds": repair["repair_seconds"]}}
         return out if kept else {**out, "message": NO_ANSWER}
 
     def _passage(self, c):

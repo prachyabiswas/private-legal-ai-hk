@@ -6,7 +6,8 @@ import urllib.error
 import urllib.request
 from http.client import HTTPException
 
-from .ingest import question_language
+from .ingest import norm, question_language
+from .verify import ABSENT, FOREIGN, WRONG_LANGUAGE
 
 MODEL, HOST = "qwen3.5:4b", "http://127.0.0.1:11434"
 # Six requests with this context fit on a 6 GB graphics card (PRD section 7). Ollama's own default is smaller, and it cuts
@@ -121,9 +122,53 @@ def chat(messages, model=MODEL, host=HOST, fmt=None, timeout=600):
     return post(messages, model, host, fmt, timeout)["message"]["content"]
 
 
-def ollama_generate(question, sources, style="", model=MODEL, host=HOST, ask=chat):
-    raw = ask(build_messages(question, sources, style), model, host, SCHEMA)
+class Reply(dict):
+    """The claims, and `raw`: the reply exactly as the model wrote it."""
+    raw = ""
+
+
+def _reply(raw):
     try:
-        return json.loads(raw)
+        out = json.loads(raw)
     except json.JSONDecodeError:        # cut-off or malformed output counts as no answer
-        return {"claims": []}
+        out = {"claims": []}
+    if isinstance(out, dict):
+        out = Reply(out)
+        out.raw = raw
+    return out
+
+
+def ollama_generate(question, sources, style="", model=MODEL, host=HOST, ask=chat):
+    return _reply(ask(build_messages(question, sources, style), model, host, SCHEMA))
+
+
+def _advice(why, lang, question):
+    """What the model can do about a reason of the citation check. What only repeats the question can go, what answers it needs another quote."""
+    if why.startswith((FOREIGN, ABSENT)):
+        found = list(dict.fromkeys(x for part in why.split("; ") for x in part.removeprefix(FOREIGN).removeprefix(ABSENT).split(", ")))
+        known = [x for x in found if norm(x).lower() in norm(question).lower()]
+        new = [x for x in found if x not in known]
+        return "\n   ".join([f"The question already says {', '.join(known)}. Delete it from the text."] * bool(known)
+                            + [f"{', '.join(new)} is not in its quote. Copy the sentence of the source that holds it as the quote, or delete it from the text."] * bool(new))
+    return {"quote is not in the source": "Its quote is not in that source word for word. Copy one continuous piece exactly, without the label in front.",
+            "names a source that was not retrieved": "There is no such source.",
+            "calls a paper binding that is neither signed nor confirmed": "That paper does not bind. Do not call it binding.",
+            WRONG_LANGUAGE: f"The text is not in {'Traditional Chinese' if lang == 'zh' else 'English'}. Write the same text in that language."}.get(why, why)
+
+
+def ollama_repair_text(failed, lang, question=""):
+    """The second question: only the claims that failed, each with its reason."""
+    listed = []
+    for i, f in enumerate(failed, 1):
+        c = f["claim"] if isinstance(f["claim"], dict) else {}
+        listed.append(f'{i}. "{_safe(str(c.get("text", "")))[:600]}" (source {_safe(str(c.get("source", "?")))[:10]})\n   Reason: {_safe(_advice(f["why"], lang, question))[:500]}')
+    return ("The citation check did not accept these claims of your reply:\n" + "\n".join(listed)
+            + "\nCorrect only these claims, or leave a claim out if no source supports it. Do not add new claims, and do not repeat the others: they passed. "
+              f"Reply in the same JSON form, with the corrected claims only.\n{LANGUAGE[lang]}")
+
+
+def ollama_repair(question, sources, style, reply, failed, model=MODEL, host=HOST, ask=chat):
+    """One more request in the same conversation. It starts with exactly the same messages, so the server does not read them again."""
+    said = getattr(reply, "raw", "") or json.dumps(reply, ensure_ascii=False)
+    return _reply(ask([*build_messages(question, sources, style), {"role": "assistant", "content": said},
+                       {"role": "user", "content": ollama_repair_text(failed, question_language(question), question)}], model, host, SCHEMA))

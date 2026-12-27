@@ -36,7 +36,7 @@ from pathlib import Path
 from legal_ai.app import App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
-from legal_ai.llm import HOST, MODEL, forget, ollama_generate
+from legal_ai.llm import HOST, MODEL, forget, ollama_generate, ollama_repair
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
 
@@ -93,7 +93,8 @@ def build(a):
     gen = quote_only if a.llm == "none" else lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)
     try:
         app = App(a.run_dir, a.key_dir, emb, gen, "quote-only" if a.llm == "none" else a.model, rer,
-                  None if a.llm == "none" else lambda: forget(a.model, a.host), a.backup_dir)
+                  None if a.llm == "none" else lambda: forget(a.model, a.host), a.backup_dir,
+                  None if a.llm == "none" or a.no_repair else lambda q, h, s, reply, failed: ollama_repair(q, h, s, reply, failed, a.model, a.host))
     except (FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder) as e:
         sys.exit(f"REFUSED: {e}")
     print("Loading the dataset ...")
@@ -136,6 +137,9 @@ def show(r):
         old = "  [OLD DRAFT, NOT CURRENT]" if c["superseded"] else ""
         paper = f"\n    paper:  {describe(c['paper_version'], c['author'], c['standing'], c['binding'], c['scan'])}" if c["standing"] else ""
         print(f"  {c['text']}{old}\n    source: {c['where'] or c['doc']} (dated {c['version'] or 'unknown'}){paper}\n    quote:  \"{c['quote'][:200]}\"")
+    if fixed := r.get("repair"):
+        print(f"  {fixed['removed']} claim{'' if fixed['removed'] == 1 else 's'} failed the citation check: {fixed['repaired']} corrected by the model, {fixed['lost']} left out ({fixed['seconds']:.1f} s)"
+              if fixed["removed"] else f"  the model was asked again for the language of the question ({fixed['seconds']:.1f} s)")
     for d in r["dropped"]:
         print(f"  removed by the citation check: {d['why']}")
     for w in r["warnings"]:
@@ -150,6 +154,9 @@ def audit(app, user, code):
     print(f"  model {st.get('model')}, prompt {st.get('prompt')}, embedder {st.get('embedder')}, reranker {st.get('reranker')}, team {st.get('team')}")
     print(f"  index version {str(st.get('index'))[:12]}, law version {str(st.get('law'))[:12]}, read with {st.get('reader')}")
     print(f"  log unbroken: {r['chain_valid']}, this record unchanged: {r['record_valid']}, matter erased later: {r['matter_revoked']}")
+    if "repairs" in r:
+        c = r["claims"]
+        print(f"  repairs: {r['repairs']}{' (' + str(r['repair_seconds']) + ' s)' if r['repairs'] else ''}, claims removed {c['removed']}, repaired {c['repaired']}, lost {c['lost']}")
     print(f"  style notes used: {', '.join(r['style_notes']) or 'none'}")
     if r.get("request"):
         seen = f"sources shown at {time.strftime('%H:%M:%S', time.localtime(r['sources_seen']))}" if r["sources_seen"] else "the sources were not shown"
@@ -201,6 +208,7 @@ def options(argv=None):
     p.add_argument("--llm", choices=["ollama", "none"], default="ollama")
     p.add_argument("--model", default=MODEL)
     p.add_argument("--host", default=HOST)
+    p.add_argument("--no-repair", action="store_true", help="do not ask the model a second time when the citation check removes a claim")
     p.add_argument("--run-dir", default=str(Path.home() / "legal-ai-demo"), help="encrypted matters and the audit log (default: %(default)s)")
     p.add_argument("--key-dir", default=str(Path.home() / "legal-ai-keys"), help="the keys, never in the run folder (default: %(default)s)")
     p.add_argument("--backup-dir", default=str(Path.home() / "legal-ai-backup"), help="gets a new backup after each withdrawal (default: %(default)s)")

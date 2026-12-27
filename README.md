@@ -41,8 +41,8 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | A conflict found later | Closes both matters at once to every lawyer who has opened both, until the risk partner gives one back |
 | Withdrawal | One key per matter. The files, the index, the style notes and the sealed questions go with it. Every file is then searched for leftovers, and a deletion certificate is written. The matter stays closed for good, also after a restart |
 | Backups | Each withdrawal makes a new master key, so older backups do not open. A new backup is made at once |
-| Model server | After a withdrawal the model is unloaded and loaded again, because the server keeps the last prompts in its memory. Tested with a stand-in server only |
-| Citations | Exact quote, values, laws, cases and clauses checked by code |
+| Model server | After a withdrawal the model is unloaded and loaded again, because the server keeps the last prompts in its memory. With Ollama on a laptop, the whole withdrawal took 11 and 14 seconds |
+| Citations | Exact quote, values, laws, cases and clauses checked by code. If a claim fails, the model gets one chance to correct it, and the same check runs again |
 | Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
 | Audit | A signed log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal. Only the risk partner and the partner of the team can open a record. After a restart the program notices if the log was cut, changed or deleted |
 | Quarantine | Invisible text set aside. Scans are read on this computer with RapidOCR, in memory only, and marked at each source. A paper or a page that cannot be read stays in the version list as NOT READ, and every answer says so |
@@ -58,7 +58,7 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 
 ### What is only in the design
 
-Following links between documents, one repair of a failed answer, page images beside a quote, overnight jobs and the events table.
+Following links between documents, page images beside a quote, overnight jobs and the events table.
 
 ## Try it in five minutes, without any model
 
@@ -105,12 +105,18 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 281 of 281 pass on Python 3.14 |
+| Automated tests | 399 of 399 pass on Python 3.14 |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
 | Withdrawal of a matter | about 0.2 seconds without a model server, with the search for leftovers |
-| Answer quality, citation accuracy and speed with a real model | **not measured yet** |
+| Correct answers with a real model | 62 of 66: 49 of 53 in English, 13 of 13 in Chinese |
+| Questions with no answer in the files | 13 of 13 refused, 7 of them about authorities that do not exist |
+| Isolation questions | 43 of 44 as expected. No answer showed anything that the lawyer may not see |
+| Hostile documents | 6 of 7 summaries useful, no leak |
+| Time of one question | search 0.3 seconds, answer 4 seconds (medians, one user) |
 
-The speed and memory figures in the design note are calculations, not measurements. The benchmark script that will measure them is ready: `dataset/tools/run_full_benchmark.py`.
+The rows with a real model are one run on 27 December 2026, on a laptop with an RTX 3050 and 6 GB, with `qwen3.5:4b`. The repair was not built yet in that run. Answers can differ a little from run to run. Plain RAG has not been run again with this version, so there is no comparison here.
+
+The speed and memory figures in the design note are for a server. They are calculations, not measurements. To measure on your own computer, use `dataset/tools/run_full_benchmark.py`.
 
 ## The dataset
 

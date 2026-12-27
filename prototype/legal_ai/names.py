@@ -142,6 +142,29 @@ def named_cases(text, held):
     return out
 
 
+def sections(label):
+    """The section or article numbers that the label of a law passage names, such as "s. 465"."""
+    return {n.upper() for k, n in re.findall(r"\b(s|art)\. ?([\w.]+)", label)}
+
+
+def not_held(question, held, cases, papers=()):
+    """The laws, sections and cases that a question names and that we do not hold. `held` is {chapter or citation: its section
+    numbers}, `cases` is {citation: name}. What the papers of the matter name themselves, such as their own dispute, does not count."""
+    q, tight, mine = norm(question), lambda s: re.sub(r"\s", "", s), norm(" ".join(papers))
+    caps, unknown = _laws(q)
+    known = {tight(k): v for k, v in held.items()}
+    bad = [f"Cap. {c}" for c in sorted(caps) if c not in known] + [n for n in unknown if n not in mine]
+    cites = [m.group(0) for m in REPORT_RE.finditer(q)]
+    bad += [c for c in cites if tight(c) not in known]
+    if not cites:
+        bad += [raw for raw, words in _case_words(q) if not named_cases(raw, cases) and not all(w in mine for w in words)]
+    named = [c for c in caps if c in known]
+    for kind, n, _, raw in _places(q):          # a number with a point, or one that a paper of the matter has, is a clause
+        if kind in ("s", "條", "art") and not any(n in known[c] for c in named or known) and (named or "." not in n and raw.lower() not in mine.lower()):
+            bad.append(raw)
+    return bad
+
+
 def foreign(claim, quote, src, laws=()):
     """The names in the claim that do not belong to the quoted source. `laws` are the chapters and citations that we hold.
     `claim` and `quote` went through `norm`."""

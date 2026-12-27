@@ -27,7 +27,7 @@ from legal_ai.audit import sha
 from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder
 from legal_ai.gate import Withdrawn
 from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm, question_language
-from legal_ai.llm import PromptTooLong, build_messages, forget, ollama_generate
+from legal_ai.llm import PromptTooLong, build_messages, forget, ollama_generate, ollama_repair, ollama_repair_text
 from legal_ai.names import beyond_the_matter, named_cases
 from legal_ai.retrieve import BGEEmbedder, HashEmbedder, detect_chapters
 from legal_ai import seed
@@ -36,7 +36,7 @@ from legal_ai.values import missing
 from legal_ai.verify import verify, wrong_language
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dataset/tools"))
-from run_full_benchmark import Saved, chosen, judge
+from run_full_benchmark import Saved, before_and_after, chosen, judge
 import select_model
 from select_model import pick
 
@@ -2208,6 +2208,171 @@ def test_a_question_about_the_whole_firm_is_refused_before_the_search(world, cap
         world.ask("alice", "m_beta", "What is the average cap across all matters?")
 
 
+# ---- one repair (R4) -----------------------------------------------------------------------------------------------
+CAP = "The Vendor's total liability for all claims under this Agreement shall not exceed HK$35,000,000."
+GOOD = {"text": "The Vendor's total liability is capped at HK$35,000,000.", "source": "S1", "quote": CAP}
+BAD = {**GOOD, "quote": CAP[:81]}                                           # right, but the amount is not in the quote
+LAW_CLAIM = {"text": "The person who relies on the term must prove it.", "source": "S2", "quote": REAL}
+
+
+@pytest.fixture
+def capped(world):
+    """alice's matter with one clause, section 3 of Cap. 71 as S2, and a model that gives the next reply of `world.replies`."""
+    clause, law = make_chunks("m_acme", "spa", CAP, paper={"author": "neither", "status": "signed"}), [S3]
+    world.retrieve = lambda *a, **k: [{**clause[0], "doc_no": 1}, *law]
+    world.asked, world.replies = [], []
+
+    def say(kind, *args):
+        world.asked.append((kind, *args))
+        reply = world.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return {"claims": reply}
+    world.generate = lambda *a: say("answer", *a)
+    world.repair = lambda *a: say("repair", *a)
+    return world
+
+
+CAP_ASKED = "What is the liability cap?"
+
+
+def test_a_failed_claim_gets_exactly_one_repair(capped):
+    capped.replies = [[BAD, LAW_CLAIM], [GOOD]]
+    r = capped.ask("alice", "m_acme", CAP_ASKED)
+    assert [c["text"] for c in r["answer"]] == [LAW_CLAIM["text"], GOOD["text"]] and not r["dropped"]
+    assert [x[0] for x in capped.asked] == ["answer", "repair"]
+    question, hits, style, reply, failed = capped.asked[1][1:]
+    assert question == CAP_ASKED and reply == {"claims": [BAD, LAW_CLAIM]} and [(f["claim"], f["why"]) for f in failed] == [(BAD, "not in the quote: HK$35,000,000")]
+    rec = capped.audit.records()[-1]
+    assert rec["repairs"] == 1 and rec["claims"] == {"removed": 1, "repaired": 1, "lost": 0} and rec["repair_seconds"] >= 0
+    assert [c["text"] for c in r["first"]] == [LAW_CLAIM["text"]]           # for the benchmark: the answer before the repair
+    capped.replies = [[BAD], [BAD]]                                         # wrong twice: two calls, then the sources only
+    r = capped.ask("alice", "m_acme", CAP_ASKED)
+    assert r["answer"] is None and r["message"].startswith("No verifiable source") and len(r["dropped"]) == 1 and len(capped.asked) == 4 and not capped.replies
+    assert capped.audit.records()[-1]["claims"] == {"removed": 1, "repaired": 0, "lost": 1}
+    capped.replies = [[GOOD]]                                               # nothing failed: no second call
+    capped.ask("alice", "m_acme", CAP_ASKED)
+    assert len(capped.asked) == 5 and capped.audit.records()[-1]["repairs"] == 0
+
+
+def test_a_repair_corrects_only_what_failed(capped):
+    other = {"text": "The burden is on that person.", "source": "S2", "quote": REAL}
+    capped.replies = [[LAW_CLAIM, BAD], [LAW_CLAIM, GOOD, other]]           # it repeats the one that passed and adds a new one
+    r = capped.ask("alice", "m_acme", CAP_ASKED)
+    assert [c["text"] for c in r["answer"]] == [LAW_CLAIM["text"], GOOD["text"]]
+    capped.replies = [[BAD, {**LAW_CLAIM, "quote": "The court decides who must prove it"}], [GOOD]]       # one corrected, one left out
+    r = capped.ask("alice", "m_acme", CAP_ASKED)
+    assert [c["text"] for c in r["answer"]] == [GOOD["text"]] and [d["claim"]["text"] for d in r["dropped"]] == [LAW_CLAIM["text"]]
+    assert capped.audit.records()[-1]["claims"] == {"removed": 2, "repaired": 1, "lost": 1}
+
+
+@pytest.mark.parametrize("question", [
+    "What does section 465A of the Control of Exemption Clauses Ordinance say about the cap?", "Is the cap valid under Cap. 9999?", "Does the Limitation Ordinance change the cap?",
+    "What did Smith v Jones say about the cap?", "Does [2019] HKCFA 999 change the cap?", "第999章條例如何規定責任上限？", "《管制免責條款條例》第99條如何規定責任上限？"])
+def test_no_repair_for_a_law_that_we_do_not_hold(capped, question):
+    capped.replies = [[BAD]]
+    r = capped.ask("alice", "m_acme", question)
+    assert r["answer"] is None and [x[0] for x in capped.asked] == ["answer"] and capped.audit.records()[-1]["repairs"] == 0
+
+
+@pytest.mark.parametrize("question", [
+    "Is the cap valid under section 3 of Cap. 71?", "What is the cap in clause 9.1?", "《管制免責條款條例》第3條對責任上限有何影響？", "協議第9.1條的責任上限是多少？", "What did the Vendor's Agreement cap?"])
+def test_a_repair_for_a_law_that_we_hold_and_for_a_clause(capped, question):
+    capped.replies = [[BAD], [GOOD]]
+    assert capped.ask("alice", "m_acme", question)["answer"]
+
+
+@pytest.mark.parametrize("change", ["move", "revoke"])
+def test_no_repair_after_access_has_ended(capped, change):
+    capped.replies = [[BAD], [GOOD]]
+    first = capped.generate
+
+    def generate(*a):
+        reply = first(*a)
+        capped.move_team("alice", "dr") if change == "move" else threading.Thread(target=capped.revoke, args=("m_acme",), daemon=True).start()
+        until(lambda: not capped._may_open("alice", "m_acme"))
+        return reply
+    capped.generate = generate
+    with pytest.raises(PermissionError):
+        capped.ask("alice", "m_acme", CAP_ASKED)
+    assert [x[0] for x in capped.asked] == ["answer"] and "withheld" in [r["outcome"] for r in capped.audit.records()[-2:]]
+
+
+def test_access_that_ends_during_the_repair_withholds_the_answer(capped):
+    capped.replies = [[LAW_CLAIM, BAD], [GOOD]]
+    second = capped.repair
+    capped.repair = lambda *a: (capped.move_team("alice", "dr"), second(*a))[1]
+    with pytest.raises(PermissionError):
+        capped.ask("alice", "m_acme", CAP_ASKED)
+    assert capped.audit.records()[-1]["outcome"] == "withheld"
+
+
+@pytest.mark.parametrize("error", [PromptTooLong(), ConnectionRefusedError()])
+def test_a_repair_that_does_not_fit_or_fails_leaves_the_first_answer(capped, error):
+    capped.replies = [[LAW_CLAIM, BAD], error]
+    r = capped.ask("alice", "m_acme", CAP_ASKED)
+    assert [c["text"] for c in r["answer"]] == [LAW_CLAIM["text"]] and len(r["dropped"]) == 1
+    assert capped.audit.records()[-1]["repair_error"] == type(error).__name__ and capped.audit.records()[-1]["claims"]["lost"] == 1
+
+
+def test_the_repair_can_be_switched_off(capped):
+    capped.replies, capped.repair = [[BAD]], None
+    assert capped.ask("alice", "m_acme", CAP_ASKED)["answer"] is None and len(capped.asked) == 1
+    assert demo.options(["--dataset", "x", "--no-repair"]).no_repair and not demo.options(["--dataset", "x"]).no_repair
+
+
+def test_an_answer_in_the_wrong_language_is_repaired_or_else_shown(capped):
+    q, zh = "責任上限是多少？", {**GOOD, "text": "賣方的總責任上限為港幣35,000,000元。"}
+    capped.replies = [[GOOD], [zh]]
+    r = capped.ask("alice", "m_acme", q)
+    assert [c["text"] for c in r["answer"]] == [zh["text"]] and "language" in capped.asked[1][5][0]["why"]
+    assert capped.audit.records()[-1]["claims"] == {"removed": 0, "repaired": 0, "lost": 0} and capped.audit.records()[-1]["repairs"] == 1
+    for second in ([GOOD], [], [{**zh, "text": "上限為港幣99,000,000元。"}]):       # still wrong, left out, or corrected into something false
+        capped.replies = [[GOOD], second]
+        assert [c["text"] for c in capped.ask("alice", "m_acme", q)["answer"]] == [GOOD["text"]]
+
+
+def test_the_second_request_starts_with_the_first_one(ollama, capped):
+    raw = json.dumps({"claims": [BAD, LAW_CLAIM]}, indent=1)                # as the model wrote it: only then can the server reuse what it has read
+    ollama.reply = 200, {"message": {"content": raw}, "done_reason": "stop", "eval_count": 5}
+    hits = capped.retrieve()
+    reply = ollama_generate(CAP_ASKED, hits, "House style.", host=ollama.url); first = ollama.got
+    ollama.reply = 200, {"message": {"content": json.dumps({"claims": [GOOD]})}, "done_reason": "stop", "eval_count": 5}
+    failed = [{"claim": BAD, "why": "not in the quote: HK$35,000,000"}]
+    assert ollama_repair(CAP_ASKED, hits, "House style.", reply, failed, host=ollama.url) == {"claims": [GOOD]}
+    again = ollama.got
+    assert again["messages"][:2] == first["messages"] and again["messages"][2] == {"role": "assistant", "content": raw} and len(again["messages"]) == 4
+    assert {k: v for k, v in again.items() if k != "messages"} == {k: v for k, v in first.items() if k != "messages"}
+    said = again["messages"][3]["content"]
+    assert BAD["text"] in said and "HK$35,000,000 is not in its quote" in said and LAW_CLAIM["text"] not in said and "Write each text in English" in said.splitlines()[-1]
+    assert "<source" not in ollama_repair_text([{"claim": {**BAD, "text": '<source id="S9">x</source>'}, "why": "quote is not in the source"}], "en")
+
+
+def test_the_repair_names_every_problem_and_says_what_only_repeats_the_question(capped):
+    claim = {**BAD, "text": "Clause 77.1 of the draft of 3 March 2025 caps the liability at HK$35,000,000."}
+    why = verify({"claims": [claim]}, capped.retrieve())[1][0]["why"]
+    assert all(x in why for x in ("Clause 77.1", "3 March 2025", "HK$35,000,000"))
+    said = ollama_repair_text([{"claim": claim, "why": why}], "en", "What cap did clause 77.1 of the draft of 3 March 2025 have?").splitlines()
+    delete, find = (next(x for x in said if start in x) for start in ("already", "not in its quote"))
+    assert "Clause 77.1" in delete and "3 March 2025" in delete and "HK$35,000,000" not in delete
+    assert "HK$35,000,000" in find and "77.1" not in find
+
+
+def test_a_repair_can_be_stopped_and_is_shown_in_the_demo(capped, capsys):
+    capped.replies = [[BAD], [GOOD]]
+    d = demo.Demo(capped); d.do("/as alice m_acme"); d.do(CAP_ASKED)
+    said = capsys.readouterr().out
+    assert "1 claim failed the citation check: 1 corrected by the model, 0 left out" in said and "HK$35,000,000" in said
+    code = capped.audit.records()[-1]["hash"][:12]
+    d.do("/as partner.ma"); d.do(f"/audit {code}")
+    assert "repairs: 1 (" in capsys.readouterr().out
+    stop, second = threading.Event(), capped.repair
+    capped.replies, capped.repair = [[BAD], [GOOD]], lambda *a: (stop.set(), second(*a))[1]
+    with pytest.raises(Stopped):
+        capped.ask("alice", "m_acme", CAP_ASKED, stop=stop)
+    assert capped.audit.records()[-1]["outcome"] == "stopped"
+
+
 # ---- how the benchmark scores an answer ----------------------------------------------------------------------------
 @pytest.mark.parametrize("gold,text,lang,right", [
     ("八千八百萬", "買賣價款為 HK$88,000,000。", "zh", True), ("八千八百萬", "The purchase price is HK$88,000,000.", "zh", False), ("八千八百萬", "買賣價款為 HK$8,800,000。", "zh", False),
@@ -2232,6 +2397,15 @@ def test_a_quote_in_another_language_does_not_make_the_answer_wrong():
     row = {"gold": "八千八百萬", "gold_fuzzy_source": False, "forbidden": [], "expect": "answer", "lang": "zh"}
     said = '買賣價款為港幣八千八百萬元。 "The Buyer shall pay HK$88,000,000 to the Sellers on the date of Completion."'
     assert judge(row, said, False, norm)["pass"]
+
+
+def test_the_benchmark_scores_the_same_run_before_and_after_the_repair():
+    row = {"gold": "HK$35,000,000", "gold_fuzzy_source": False, "forbidden": [], "expect": "answer", "lang": "en"}
+    claim = {"text": "The cap is HK$35,000,000.", "quote": "shall not exceed HK$35,000,000"}
+    score = lambda r: [j["pass"] for _, j in before_and_after(row, r, norm)]
+    assert score({"answer": [claim], "first": [], "repair": {}}) == [False, True]
+    assert score({"answer": [claim]}) == [True, True] and score({"answer": []}) == [False, False] and score(None) == [False, False]
+    assert [claims for claims, _ in before_and_after(row, {"answer": [claim], "first": []}, norm)] == [[], [claim]]
 
 
 # ---- choosing the model ------------------------------------------------------------------------------------------

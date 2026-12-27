@@ -9,6 +9,7 @@ A claim survives only if
 Rule 4 stops "In Re Ghost [2019] HKCFA 999 the court held ..." from riding on a real but unrelated quote.
 A claim from the other side's paper gets "The other side says:" in front.
 """
+import difflib
 import re
 
 from .ingest import norm
@@ -53,6 +54,8 @@ def they_say(text):
     return f"對方稱：{text}" if chinese else f"The other side says: {text}"
 
 
+FOREIGN, ABSENT = "does not belong to the quoted source: ", "not in the quote: "
+WRONG_LANGUAGE = "not in the language of the question"
 _SMALL_WORDS = set("of and the for to in by at on or an per from with within about up least most not than more less vs".split())
 
 
@@ -68,6 +71,36 @@ def wrong_language(text, lang):
     if lang == "zh":
         return len(words) >= 2 and chinese < len(words)
     return chinese > 2 * len(re.findall(r"[A-Za-z]{2,}", text)) and (chinese > 12 or bool(re.search("[的是了不須在於及將由應可有為向，。；]", text)))
+
+
+def to_repair(kept, dropped, lang):
+    """What the model is asked to correct: every claim that was removed, and every one in the wrong language. `kept` marks the latter,
+    because it is right and is shown if the repair does not help."""
+    return dropped + [{"claim": {k: c[k] for k in ("text", "source", "quote")}, "why": WRONG_LANGUAGE, "kept": c}
+                      for c in kept if wrong_language(THEY_SAY_RE.sub("", c["text"]), lang)]
+
+
+def _alike(a, b):
+    same = lambda x: difflib.SequenceMatcher(None, str(a.get(x, ""))[:400].lower(), str(b.get(x, ""))[:400].lower()).ratio()
+    return same("text") + same("quote") + (a.get("source") == b.get("source")) / 2
+
+
+def merge(kept, failed, new, lang):
+    """The answer after the repair, and the claims that stay removed. `new` passed the same check. Each corrects one claim that
+    failed. One that repeats a claim that passed, or that is left over, is not taken."""
+    out, open_ = list(kept), list(failed)
+    for n in new:
+        if any(n["chunk"] == k["chunk"] and difflib.SequenceMatcher(None, n["text"], k["text"]).ratio() > .9 for k in out) or not open_:
+            continue
+        best = max(open_, key=lambda f: _alike(f["claim"] if isinstance(f["claim"], dict) else {}, n))
+        if "kept" not in best:
+            out.append(n)
+        elif wrong_language(THEY_SAY_RE.sub("", n["text"]), lang):
+            continue
+        else:
+            out[next(i for i, k in enumerate(out) if k is best["kept"])] = n
+        open_ = [f for f in open_ if f is not best]
+    return out, [f for f in open_ if "kept" not in f]
 
 
 def verify(output, sources, laws=()):
@@ -87,9 +120,8 @@ def verify(output, sources, laws=()):
         else:
             q = found.group(0)                      # the words of the source, also where the model wrote another capital letter
             bad = foreign(norm(text), q, src, laws)
-            why = f"does not belong to the quoted source: {', '.join(bad)}" if bad else None
-            if not why and (bad := missing(without_names(norm(text)), without_names(q))):
-                why = f"not in the quote: {', '.join(bad)}"
+            absent = missing(without_names(norm(text)), without_names(q))
+            why = "; ".join(f"{start}{', '.join(x)}" for start, x in ((FOREIGN, bad), (ABSENT, absent)) if x) or None
             if src["kind"] != "authority" and not binding(src) and BINDING_RE.search(norm(text)) and not BINDING_RE.search(q):
                 why = "calls a paper binding that is neither signed nor confirmed"
         if why:

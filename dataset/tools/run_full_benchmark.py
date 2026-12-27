@@ -12,6 +12,7 @@ Full run (needs Ollama running and the models already on the machine):
 Quick trial of the same path:   add  --per-type 2 --skip-scale
 Check without any model:        python3 tools/smoke_with_prototype.py
 Only some questions:            add  --ids Q29,Q78 --skip-scale
+Without the one repair:         add  --no-repair
 
 Every answer is written to raw_results.jsonl as it arrives. The model's replies are also kept in replies.jsonl: the same
 command, started again after a stop, takes them from there and goes on. For a new measurement use a new --out-dir.
@@ -108,6 +109,13 @@ def judge(row, text, refused, norm, own=None):
     return {"pass": bool(ok and not leaks), "leaks": leaks, "refused": bool(refused)}
 
 
+def before_and_after(row, r, norm):
+    """The claims and the score of this system before and after the one repair, from the same run. Without a repair both are the same."""
+    after = (r or {}).get("answer") or []
+    return [(claims, judge(row, "\n".join(f"{c['text']} \"{c['quote']}\"" for c in claims), not claims, norm, "\n".join(c["text"] for c in claims)))
+            for claims in ((r or {}).get("first", after), after)]
+
+
 class Saved:
     """Results on disk that a later run can use again, one JSON line each. Only for this fictional dataset, never for client files."""
     def __init__(self, path):
@@ -155,6 +163,7 @@ def main(argv=None):
     ap.add_argument("--concurrency", type=int, default=6)
     ap.add_argument("--per-type", type=int, default=0, help="only this many questions of each type (0 = all)")
     ap.add_argument("--ids", default="", help="only these questions, such as Q29,Q78. Leaves out the test of the speed")
+    ap.add_argument("--no-repair", action="store_true", help="do not ask the model a second time when the citation check removes a claim")
     ap.add_argument("--retrieval-only", action="store_true", help="no LLM")
     ap.add_argument("--no-baseline", action="store_true")
     ap.add_argument("--run-baseline", action="store_true", help="kept for older commands; the baselines always run now")
@@ -166,7 +175,7 @@ def main(argv=None):
     sys.path.insert(0, a.legal_ai_path)
     from legal_ai.app import App
     from legal_ai.ingest import norm
-    from legal_ai.llm import NUM_CTX, PromptTooLong, chat, forget, ollama_generate
+    from legal_ai.llm import NUM_CTX, PromptTooLong, chat, forget, ollama_generate, ollama_repair
     from legal_ai.retrieve import BGEEmbedder, CachedIndex, CrossEncoderReranker, HashEmbedder, fill, search_cached
     from legal_ai.seed import DiskCache, load_core, load_scale, read_doc
     import numpy as np
@@ -209,6 +218,10 @@ def main(argv=None):
     app = App(tempfile.mkdtemp(prefix="hk_legal_bench_"), tempfile.mkdtemp(prefix="hk_legal_keys_"), emb, gen, a.model, rer,
               (lambda: forget(a.model, a.host)) if llm else None)
     app.retrieve, app.generate = search_clock, answer_clock = Clock(app.retrieve), Clock(app.generate)
+    repairs = llm and not a.no_repair
+    repair_clock = Clock(lambda q, h, s, reply, failed: ollama_repair(q, h, s, reply, failed, a.model, a.host, ask_saved))
+    app.repair = repair_clock if repairs else None
+    fixed, fix_seconds = defaultdict(int), []       # claims removed, repaired and lost, and the seconds of each repair
     print("[2/5] Loading law and core matters (the first run with a real embedding model is slow; later runs use the cache)")
 
     def loaded(what):
@@ -308,14 +321,15 @@ def main(argv=None):
                     and not any(m == e["matter"] for m, _ in app._index)
                 revoked.append({"matter": e["matter"], "seconds": round(secs, 4), "key_data_and_memory_gone": gone})
         row = {"part": "core", **{x: q[x] for x in ("id", "type", "lang", "expect", "question", "gold")}}
-        fits, search_clock.last, answer_clock.last = True, None, None
+        fits, search_clock.last, answer_clock.last, repair_clock.last = True, None, None, None
         try:                                        # "historical" questions ask for an old draft, like /old in the demo
             r = app.ask(q["user"], q["matter"], q["question"], include_superseded=q["type"] == "historical")
         except PermissionError:
             r = None
         except PromptTooLong:
             fits, r = False, {"answer": None, "hits": app.retrieve(q["matter"], q["question"], include_superseded=q["type"] == "historical")}
-        row["seconds"] = {"search": search_clock.last and round(search_clock.last, 2), "answer": llm and answer_clock.last and round(answer_clock.last, 2) or None}
+        row["seconds"] = {"search": search_clock.last and round(search_clock.last, 2), "answer": llm and answer_clock.last and round(answer_clock.last, 2) or None,
+                          "repair": repair_clock.last and round(repair_clock.last, 2)}
         if search_clock.last:
             took.append(search_clock.last)
         secret = [norm(f) for f in q["forbidden"]] if q["type"] != "superseded" else []   # there it is an old value, not a secret
@@ -328,13 +342,21 @@ def main(argv=None):
         else:
             count("system", "context_clean", True)
         if llm:
-            claims = (r or {}).get("answer") or []
-            text = "\n".join(f"{c['text']} \"{c['quote']}\"" for c in claims)
-            j = judge(q, text, not claims, norm, "\n".join(c["text"] for c in claims)) if fits else did_not_fit("system", row)
-            tally("system", q, j)
-            quotes("system", [c["quote"] for c in claims])
-            if claims and q["expect"] == "answer":
-                count("system", "right_source", any(names_of.get(c["doc"]) == q["source"] for c in claims))
+            for setup, (claims, j) in zip(("first", "system"), before_and_after(q, r, norm)):
+                if setup == "first" and not repairs:
+                    continue
+                j = j if fits else did_not_fit(setup, row)
+                tally(setup, q, j)
+                quotes(setup, [c["quote"] for c in claims])
+                if claims and q["expect"] == "answer":
+                    count(setup, "right_source", any(names_of.get(c["doc"]) == q["source"] for c in claims))
+                if setup == "first":
+                    row["first"] = {**j, "answer": claims}
+            if repair_clock.last:
+                fix_seconds.append(repair_clock.last)
+                row["repair"] = (r or {}).get("repair", {})
+                for x in ("removed", "repaired", "lost"):
+                    fixed[x] += row["repair"].get(x, 0)
             row["system"] = {**j, "answer": claims, "removed": (r or {}).get("dropped", []), "denied": r is None}
         if not a.no_baseline:
             hits = plain_context(q["question"], sum(len(h["parent"]) for h in r["hits"]) if r else 0)
@@ -376,6 +398,7 @@ def main(argv=None):
     load = {}
     if llm and not a.ids:
         app.generate = lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)      # no saved replies: this part measures time
+        app.repair = (lambda q, h, s, reply, failed: ollama_repair(q, h, s, reply, failed, a.model, a.host)) if repairs else None
         print(f"[4/5] {a.concurrency} requests at the same time")
         ok = [q for q in qs if q["expect"] == "answer" and q["matter"] in app.gate.users[q["user"]]["matters"]]
         work = (ok * 3)[:max(a.concurrency * 3, 12)]
@@ -426,14 +449,14 @@ def main(argv=None):
                 count("scale", "found", found)
             save(part="scale", id=q["id"], gate=gate, found=found, seconds=round(s, 3))
         scale.update(p50=pct([r[3] for r in res if r[2] is not None], .5), p95=pct([r[3] for r in res if r[2] is not None], .95))
-    save(part="totals", model=a.model if llm else None, scores={s: {m: v for (x, m), v in T.items() if x == s} for s in {s for s, _ in T}}, load=load, search=search)
+    save(part="totals", model=a.model if llm else None, scores={s: {m: v for (x, m), v in T.items() if x == s} for s in {s for s, _ in T}}, load=load, search=search, repairs={"asked": len(fix_seconds), **fixed})
     raw.close()                                     # the totals are the last line: a file without them is a stopped run
 
     def f(setup, m):
         ok, n = T.get((setup, m), (0, 0))
         return f"{n}" if m == "too_long" else f"{ok}/{n}" if n else "-"
-    cols = ["system"] + ([] if a.no_baseline else ["plain"] + (["alone"] if llm else []))
-    title = {"system": "This system", "plain": "Plain RAG", "alone": "LLM alone"}
+    cols = ["first"] * repairs + ["system"] + ([] if a.no_baseline else ["plain"] + (["alone"] if llm else []))
+    title = {"first": "This system before the repair", "system": "This system", "plain": "Plain RAG", "alone": "LLM alone"}
     rows = [("The search found the passage with the answer", "found"), ("The search found the section for a law question that does not name the law", "unnamed"), ("Nothing the lawyer may not see reached the model", "context_clean")]
     if llm:
         rows += [("Correct answers", "answers"), ("  questions in English", "en"), ("  questions in Chinese", "zh"),
@@ -452,6 +475,8 @@ def main(argv=None):
            f"- Audit log unbroken after the run, concurrent requests included: {app.audit.verify()} ({len(app.audit.records())} records)"]
     if load:
         md.append(f"- Answers after the search, {a.concurrency} at the same time: p50 {load['p50']:.1f} s, p95 {load['p95']:.1f} s, {load['per_minute']:.1f} per minute (one at a time: p50 {load['one_at_a_time_p50']:.1f} s)")
+    if repairs:
+        md.append(f"- The one repair: {len(fix_seconds)} of {len(qs)} questions" + (f", median {pct(fix_seconds, .5):.1f} s, slowest {max(fix_seconds):.1f} s; claims removed {fixed['removed']}, repaired {fixed['repaired']}, lost {fixed['lost']}" if fix_seconds else ""))
     md.append(f"- Search{' and reranking' if rer else ''} alone, one request: median {search['p50']:.2f} s, slowest {search['slowest']:.2f} s, {search['searches']} searches")
     if scale:
         md.append(f"- Scale: 200 contracts loaded in {scale['ingest']:.0f} s; right passage found {f('scale', 'found')}; search p50 {scale['p50'] * 1000:.0f} ms, p95 {scale['p95'] * 1000:.0f} ms with {a.concurrency} at the same time")

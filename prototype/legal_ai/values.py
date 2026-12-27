@@ -210,6 +210,18 @@ def _same(a, b):
     return a.kind == b.kind and a.value == b.value
 
 
+def holds(text, wanted):
+    """True if `wanted` is nothing but amounts, percentages, dates and time limits, and the text has each of them, by value.
+    A small plain number is not enough: it can count anything."""
+    values, left = read(wanted), wanted
+    for v in values:
+        left = left.replace(v.raw, " ")
+    if not values or re.search(r"[A-Za-z\u4e00-\u9fff]{2}", left) or any(v.kind in ("?", "year") or v.kind == "number" and v.value < 1000 for v in values):
+        return False
+    held = read(text)
+    return all(any(_same(v, h) for h in held) for v in values)
+
+
 def missing(claim, quote):
     """The values of the claim that are not in the quote, as they are written in the claim."""
     held = read(quote)

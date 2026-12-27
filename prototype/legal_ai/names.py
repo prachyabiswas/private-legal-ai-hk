@@ -93,6 +93,39 @@ def _case_words(text):
         yield m.group(0), [m[1], m[2]]
 
 
+# ---- questions that reach beyond the open matter ------------------------------------------------------------------------
+_MANY = r"(?:matters|clients|cases|disputes|deals|files|transactions)"
+_ONE = r"(?:matter|client|case|dispute|deal|file|transaction)s?"
+_FIRM = r"(?:the|our|this|whole|entire) (?:law )?firm"
+# "a settlement of all matters between the parties" is about the paper
+_IN_THE_PAPER = r"(?!\s+(?:between|arising|in dispute|relating|related|connected|concerning|referred|under|set out|covered|mentioned|contemplated|in (?:the|this|that) (?:agreement|contract|deed|letter|lease|licence)))"
+_BEYOND = [re.compile(p, re.I) for p in (
+    r"\bfirm-?\s?wide\b",
+    rf"\b{_FIRM}\b.*\b{_MANY}\b|\b{_MANY}\b.*\b{_FIRM}\b|\b(?:which|what|any|every|each|another)\s+(?:other\s+)?{_ONE}\b.*\b{_FIRM}\b",
+    rf"\b(?:all|any|each|every|other|across|among|which|how many|most|rest)\s+(?:of\s+)?(?:our|your)\s+(?:other\s+)?{_MANY}\b|\bour\s+other\s+{_ONE}\b",
+    rf"\b(?:how many|which|what|all|other)\s+(?:the\s+)?(?:other\s+)?{_MANY}\s+(?:that\s+)?(?:(?:do|did|have|are)\s+)?(?:we|you)\b",
+    rf"\b(?:across|amongst?)\s+(?:all|every|other|different|several)\s+(?:the\s+)?(?:other\s+)?{_ONE}\b{_IN_THE_PAPER}",
+    rf"\b(?:total|sum|average|median|highest|lowest|largest|smallest|rank)\b.*\ball\s+(?:the\s+)?(?:other\s+)?{_MANY}\b{_IN_THE_PAPER}")]
+_BEYOND_UNLESS_PAPER = [re.compile(p, re.I) for p in (
+    rf"\b(?:every|each|all)\s+(?:of\s+the\s+|the\s+)?(?:other\s+)?clients?\b|\bother\s+clients?\b|\b(?:(?<!any )other\s+{_MANY}|another\s+{_ONE})\b{_IN_THE_PAPER}",)]
+_PAPER_RE = re.compile(r"\b(?:clauses?|agreements?|contracts?|deed|lease|licen[cs]e|cap\.|section|schedule|ordinance|parties)\b|協議|合約|條款|條例|雙方|訂約|第.{1,6}條", re.I)
+_ZH_THINGS = "(?:客戶|客户|案件|個案|案子|檔案|交易|糾紛)"
+_BEYOND_ZH = re.compile(rf"(?<!對方)(?:本所|全所|律師行|律師樓|事務所).*(?:所有|全部|各|其他|多少|幾|哪|合計|平均|最高|最低).*{_ZH_THINGS}")
+_BEYOND_ZH_UNLESS_PAPER = re.compile(rf"(?:所有|全部|其他|其它|其餘|另一|另外|別的|各|每一?)(?:的|一)?[個宗名位]?{_ZH_THINGS}")
+_MATTER_NUMBER_RE = re.compile(r"\b[A-Z]-\d{4}-\d{3}\b", re.I)
+
+
+def beyond_the_matter(question, matter):
+    """True for a question about the whole firm, all clients or other matters. The search only sees the open matter, so its
+    figure would be shown as that of the firm."""
+    q = norm(question).replace("’", "'")
+    if any(m.group(0).upper() != matter.upper() for m in _MATTER_NUMBER_RE.finditer(q)):
+        return True
+    if any(rx.search(q) for rx in (*_BEYOND, _BEYOND_ZH)):
+        return True
+    return not _PAPER_RE.search(q) and any(rx.search(q) for rx in (*_BEYOND_UNLESS_PAPER, _BEYOND_ZH_UNLESS_PAPER))
+
+
 def named_cases(text, held):
     """The numbers of the held cases that a text names. `held` is {number: "Alpha Ltd v Omega Ltd"}. Without a "v", the first two
     words of the name are enough, as in "the Victoria Peak case"."""

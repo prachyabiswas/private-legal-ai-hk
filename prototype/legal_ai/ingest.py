@@ -60,6 +60,11 @@ def lang_of(text):
     return "zh" if cjk > 0.2 * max(len(text), 1) else "en"
 
 
+def question_language(question):
+    """The language of a question. Names in Latin letters do not count: "Nanyuen Foods 的買賣價款是多少？" is Chinese."""
+    return lang_of(re.sub(r"[A-Z][\w.&'’-]*|\d+|[\[\]\s]", "", unicodedata.normalize("NFKC", question)))
+
+
 def body_date(text):
     """The FIRST date written in the document, in any format. File metadata is never trusted (R5)."""
     best = None

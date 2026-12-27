@@ -17,14 +17,16 @@ from . import erase
 from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
-from .ingest import CITE_RE, make_chunks, norm
-from .names import named_cases
+from .ingest import CITE_RE, make_chunks, norm, question_language
+from .names import beyond_the_matter, named_cases
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached
 from .seed import reader_version
 from .verify import binding, body, standing, verify
 
-PROMPT_VERSION = "v4"
+PROMPT_VERSION = "v5"
 NO_ANSWER = "No verifiable source found. I cannot answer this."
+ONLY_THIS_MATTER = {"en": "I can only look in the open matter. I do not answer questions about the whole firm, all clients or other matters.",
+                    "zh": "我只能查閱已開啟的案件。有關全所、所有客戶或其他案件的問題，我不會回答。"}
 MATTER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")       # it is also a file name
 
 TEAM_STYLES = {  # firm-wide templates: no client data, so erasing a matter never touches them
@@ -282,7 +284,7 @@ class App:
                 raise
             q, seen = norm(quote), {}
             for c in self._matter_index(matter, True).chunks + self.authority["chunks"]:
-                if q and q in c["parent"]:
+                if q and q.lower() in c["parent"].lower():
                     seen.setdefault(c["pid"], c)
             self.audit.append(**who, outcome="checked")
         why = "quote is not in the source"
@@ -342,6 +344,9 @@ class App:
         except PermissionError:
             self.audit.append(**who, outcome="denied")
             raise
+        if beyond_the_matter(question, matter):     # the figure of this matter would look like that of the firm
+            rec = self.audit.append(**who, outcome="refused", why="beyond the open matter")
+            return {"answer": None, "audit_hash": rec["hash"], "hits": [], "dropped": [], "warnings": [], "message": ONLY_THIS_MATTER[question_language(question)]}
         if show:
             who["request"] = secrets.token_hex(6)       # the same in the record of the sources and in the one of the answer
 

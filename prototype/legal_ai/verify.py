@@ -1,7 +1,7 @@
 """Citation verifier: the model's word is never the source of truth. Code checks every claim (R4, R5).
 
 A claim survives only if
-  1. its quote is word for word in the text of the source it names (our own label does not count), and
+  1. its quote is word for word in the text of the source it names (our own label does not count, capital letters may differ), and
   2. every amount, percentage, date, time limit and other number of the claim is inside that same quote, compared by
      value (values.py), and
   3. it does not call a paper binding that is neither signed nor confirmed by a lawyer, and
@@ -13,7 +13,7 @@ import re
 
 from .ingest import norm
 from .names import foreign, without_names
-from .values import missing
+from .values import missing, read
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
@@ -53,6 +53,23 @@ def they_say(text):
     return f"對方稱：{text}" if chinese else f"The other side says: {text}"
 
 
+_SMALL_WORDS = set("of and the for to in by at on or an per from with within about up least most not than more less vs".split())
+
+
+def wrong_language(text, lang):
+    """True if the words of an answer are in the other language. `lang` is that of the question, "en" or "zh". A name or an
+    amount alone is never the wrong language, and a Chinese sentence may hold a defined term in English."""
+    text = norm(text)
+    for v in read(text):
+        text = text.replace(v.raw, " ")
+    text = without_names(text).replace("有限公司", "")
+    chinese = len(CJK_RE.findall(text))
+    words = [w for w in re.findall(r"(?<![A-Za-z])[a-z]{2,}(?![A-Za-z])", text) if w not in _SMALL_WORDS]
+    if lang == "zh":
+        return len(words) >= 2 and chinese < len(words)
+    return chinese > 2 * len(re.findall(r"[A-Za-z]{2,}", text)) and (chinese > 12 or bool(re.search("[的是了不須在於及將由應可有為向，。；]", text)))
+
+
 def verify(output, sources, laws=()):
     """`laws` are the chapters and neutral citations that we hold."""
     by_id = {f"S{i}": s for i, s in enumerate(sources, 1)}
@@ -65,9 +82,10 @@ def verify(output, sources, laws=()):
         src, q, text = by_id.get(str(c.get("source"))), norm(str(c.get("quote", ""))), str(c.get("text", ""))
         if not src:
             why = "names a source that was not retrieved"
-        elif len(q) < (4 if CJK_RE.search(q) else 8) or q not in body(src):
+        elif len(q) < (4 if CJK_RE.search(q) else 8) or not (found := re.search(re.escape(q), body(src), re.I)):
             why = "quote is not in the source"
         else:
+            q = found.group(0)                      # the words of the source, also where the model wrote another capital letter
             bad = foreign(norm(text), q, src, laws)
             why = f"does not belong to the quoted source: {', '.join(bad)}" if bad else None
             if not why and (bad := missing(without_names(norm(text)), without_names(q))):

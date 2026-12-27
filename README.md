@@ -22,9 +22,9 @@ These pull against each other. A model trained on past matters gives good style,
 
 ![Architecture in four parts: prepare the files, answer a question in ten steps, forget a client, move a lawyer to another team](docs/architecture.png)
 
-- **One matter per request.** There is nothing to add up across clients.
+- **One matter per request.** There is nothing to add up across clients. A question about the whole firm, all clients or other matters is refused before the search.
 - **No training on client files.** Style is kept as short notes under the matter's own key. Deleting the key removes the files, the index and the style together.
-- **Code checks the citations, not another model.** The quote must be word for word in the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
+- **Code checks the citations, not another model.** The quote must be word for word in the source, except for capital letters, and the lawyer always sees the words of the source. Every amount, date and time limit in a claim must be inside that quote, and every law, case and clause it names must belong to that source.
 - **Who wrote a paper decides what it proves.** What the other side writes is shown as "The other side says", and only a signed or confirmed paper is shown as binding.
 - **Invisible text is set aside.** White or tiny type in a PDF never reaches the model, and the lawyer gets a warning.
 - **The sources come first.** The lawyer sees the papers and laws before the model starts to write, and the log keeps a record of that.

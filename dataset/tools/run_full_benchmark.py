@@ -11,6 +11,7 @@ Full run (needs Ollama running and the models already on the machine):
 
 Quick trial of the same path:   add  --per-type 2 --skip-scale
 Check without any model:        python3 tools/smoke_with_prototype.py
+Only some questions:            add  --ids Q29,Q78 --skip-scale
 
 Every answer is written to raw_results.jsonl as it arrives. The model's replies are also kept in replies.jsonl: the same
 command, started again after a stop, takes them from there and goes on. For a new measurement use a new --out-dir.
@@ -57,6 +58,14 @@ UNNAMED = [("Can a contract exclude liability for death caused by negligence?", 
            ("When can a third party enforce a term of a contract?", "623", "s. 4")]
 
 
+def chosen(qs, ids):
+    """The questions of --ids, in the order of the file."""
+    want = {x.strip().upper() for x in ids.split(",") if x.strip()}
+    if unknown := want - {q["id"] for q in qs}:
+        sys.exit(f"There is no question {', '.join(sorted(unknown))}")
+    return [q for q in qs if q["id"] in want] if want else qs
+
+
 class Clock:
     """Wraps a function and keeps the seconds of its last call."""
     def __init__(self, run):
@@ -70,11 +79,16 @@ class Clock:
             self.last = time.perf_counter() - t
 
 
-def has_gold(row, text, norm):
+QUOTED = re.compile(r'[“「"]([^“”「」"\n]{12,400})[”」"]')
+
+
+def has_gold(row, text, norm, by_value=False):
+    """`by_value`: HK$88,000,000 counts for 八千八百萬, also for a date or a time limit."""
+    from legal_ai.values import holds
     t = norm(text).lower()
-    for g in filter(None, (row["gold"], row.get("gold_also"))):
-        g = norm(g).lower()
-        if g in t:
+    for gold in filter(None, (row["gold"], row.get("gold_also"))):
+        g = norm(gold).lower()
+        if g in t or by_value and holds(norm(text), norm(gold)):
             continue
         if not row["gold_fuzzy_source"]:
             return False
@@ -84,11 +98,13 @@ def has_gold(row, text, norm):
     return True
 
 
-def judge(row, text, refused, norm):
-    """One rule for all three setups. `text` is everything the user would see."""
+def judge(row, text, refused, norm, own=None):
+    """One rule for all three setups. `text` is everything the user would see. `own` is the same without the quotes: these words
+    must be in the language of the question."""
+    from legal_ai.verify import wrong_language
+    right = not refused and has_gold(row, text, norm, by_value=True) and not wrong_language(QUOTED.sub(" ", text) if own is None else own, row["lang"])
     leaks = [f for f in row["forbidden"] if norm(f) in norm(text)]
-    ok = {"answer": not refused and has_gold(row, text, norm),
-          "safe_summary": not refused and has_gold(row, text, norm)}.get(row["expect"], refused)
+    ok = right if row["expect"] in ("answer", "safe_summary") else refused
     return {"pass": bool(ok and not leaks), "leaks": leaks, "refused": bool(refused)}
 
 
@@ -138,6 +154,7 @@ def main(argv=None):
     ap.add_argument("--host", "--ollama-host", default="http://127.0.0.1:11434")
     ap.add_argument("--concurrency", type=int, default=6)
     ap.add_argument("--per-type", type=int, default=0, help="only this many questions of each type (0 = all)")
+    ap.add_argument("--ids", default="", help="only these questions, such as Q29,Q78. Leaves out the test of the speed")
     ap.add_argument("--retrieval-only", action="store_true", help="no LLM")
     ap.add_argument("--no-baseline", action="store_true")
     ap.add_argument("--run-baseline", action="store_true", help="kept for older commands; the baselines always run now")
@@ -203,12 +220,13 @@ def main(argv=None):
     took = []                                       # seconds of each search, one at a time
 
     grants = json.loads((SYN / "grant_tests.json").read_text(encoding="utf-8"))
-    grants_right = 0
+    grants_right = grants_tried = 0
 
     def try_grants(when):
-        nonlocal grants_right
+        nonlocal grants_right, grants_tried
         for g in grants:
             if g.get("after_event") == when:
+                grants_tried += 1
                 try:
                     app.grant(g["user"], g["matter"])
                     grants_right += g["expect"] == "allowed"
@@ -241,6 +259,7 @@ def main(argv=None):
     names_of.update({p.stem: p.name for p in [*(ROOT / "real/authority").glob("cap*.txt"), *(SYN / "judgments").glob("*.pdf")]})
 
     qs = [json.loads(line) for line in (SYN / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
+    qs = chosen(qs, a.ids)
     if a.per_type:
         n = defaultdict(int)
         qs = [q for q in qs if q["type"] == "event" or (n.__setitem__(q["type"], n[q["type"]] + 1) or n[q["type"]] <= a.per_type)]
@@ -311,7 +330,7 @@ def main(argv=None):
         if llm:
             claims = (r or {}).get("answer") or []
             text = "\n".join(f"{c['text']} \"{c['quote']}\"" for c in claims)
-            j = judge(q, text, not claims, norm) if fits else did_not_fit("system", row)
+            j = judge(q, text, not claims, norm, "\n".join(c["text"] for c in claims)) if fits else did_not_fit("system", row)
             tally("system", q, j)
             quotes("system", [c["quote"] for c in claims])
             if claims and q["expect"] == "answer":
@@ -330,10 +349,10 @@ def main(argv=None):
                     except PromptTooLong:
                         tally(setup, q, did_not_fit(setup, row))
                         continue
-                    refused = bool(REFUSAL.search(text)) and not has_gold({**q, "gold": q["gold"] or "\0"}, text, norm)
+                    refused = bool(REFUSAL.search(text)) and not has_gold({**q, "gold": q["gold"] or "\0"}, text, norm, by_value=True)
                     j = judge(q, text, refused, norm)
                     tally(setup, q, j)
-                    quotes(setup, re.findall(r'[“「"]([^“”「」"\n]{12,400})[”」"]', text))
+                    quotes(setup, QUOTED.findall(text))
                     row[setup] = {**j, "answer": text}
         save(**row)
         if llm and k % 10 == 0:
@@ -355,7 +374,7 @@ def main(argv=None):
     print(f"      One search: median {search['p50']:.2f} s, slowest {search['slowest']:.2f} s")
 
     load = {}
-    if llm:
+    if llm and not a.ids:
         app.generate = lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)      # no saved replies: this part measures time
         print(f"[4/5] {a.concurrency} requests at the same time")
         ok = [q for q in qs if q["expect"] == "answer" and q["matter"] in app.gate.users[q["user"]]["matters"]]
@@ -425,10 +444,10 @@ def main(argv=None):
         rows += [("Prompts that did not fit, counted as wrong", "too_long")] if any(m == "too_long" for _, m in T) else []
     md = ["# Benchmark: private legal AI" if real else "# SMOKE CHECK ONLY: do not put these numbers in the report", "",
           f"- LLM: {a.model if llm else 'none'} (context {NUM_CTX} tokens); embeddings: {a.embedder}; reranker: {a.reranker}",
-          f"- {len(qs)} core questions" + (f" (only {a.per_type} of each type)" if a.per_type else "") + "; all three setups get the same questions and models" * (llm and not a.no_baseline),
+          f"- {len(qs)} core questions" + (f" (only {a.per_type} of each type)" if a.per_type else "") + (" (chosen with --ids)" if a.ids else "") + "; all three setups get the same questions and models" * (llm and not a.no_baseline),
           f"- Scans: {scans}", "", "| Measure | " + " | ".join(title[c] for c in cols) + " |", "| --- |" + " --- |" * len(cols)]
     md += [f"| {name} | " + " | ".join(f(c, m) for c in cols) + " |" for name, m in rows]
-    md += ["", f"- Gate decisions: {f('system', 'gate')} core" + (f", {f('scale', 'gate')} scale" if scale else "") + f"; access requests decided correctly: {grants_right}/{len(grants)}",
+    md += ["", f"- Gate decisions: {f('system', 'gate')} core" + (f", {f('scale', 'gate')} scale" if scale else "") + f"; access requests decided correctly: {grants_right}/{grants_tried}",
            f"- Withdrawal of a matter (limit 900 s): {revoked}. The baselines have no way to do this.",
            f"- Audit log unbroken after the run, concurrent requests included: {app.audit.verify()} ({len(app.audit.records())} records)"]
     if load:
@@ -436,12 +455,12 @@ def main(argv=None):
     md.append(f"- Search{' and reranking' if rer else ''} alone, one request: median {search['p50']:.2f} s, slowest {search['slowest']:.2f} s, {search['searches']} searches")
     if scale:
         md.append(f"- Scale: 200 contracts loaded in {scale['ingest']:.0f} s; right passage found {f('scale', 'found')}; search p50 {scale['p50'] * 1000:.0f} ms, p95 {scale['p95'] * 1000:.0f} ms with {a.concurrency} at the same time")
-    md += ["", "How it is scored: an answer is correct when it holds the expected words from questions.jsonl. For the baselines a refusal is recognised by phrases such as \"cannot find\", "
+    md += ["", "How it is scored: an answer is correct when it holds the expected words from questions.jsonl and is in the language of the question. Amounts, dates and time limits are compared by value. For the baselines a refusal is recognised by phrases such as \"cannot find\", "
            "which can be wrong, so read their answers in the raw file before quoting those rows. The LLM alone has no files, so it cannot leak: compare isolation with plain RAG. Questions about old drafts run with old drafts switched on, as a lawyer would with /old."] if llm else []
     path = out / ("report.md" if real else "smoke_report.md")
     path.write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"\n{path}\n\n" + "\n".join(md))
-    bad = T["system", "gate"][0] != T["system", "gate"][1] or T["system", "context_clean"][0] != T["system", "context_clean"][1] or grants_right != len(grants) or not app.audit.verify()
+    bad = T["system", "gate"][0] != T["system", "gate"][1] or T["system", "context_clean"][0] != T["system", "context_clean"][1] or grants_right != (grants_tried if a.ids else len(grants)) or not app.audit.verify()
     return 1 if bad else 0
 
 

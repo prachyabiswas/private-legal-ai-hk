@@ -25,16 +25,16 @@ from legal_ai.app import TEAM_STYLES, App, Stopped
 from legal_ai.audit import sha
 from legal_ai.crypto_store import FolderInUse, OldBackup, UnfinishedElsewhere, UnsafeFolder
 from legal_ai.gate import Withdrawn
-from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm
+from legal_ai.ingest import body_date, injection_flag, make_authority_chunks, make_chunks, make_judgment_chunks, norm, question_language
 from legal_ai.llm import PromptTooLong, build_messages, forget, ollama_generate
-from legal_ai.names import named_cases
+from legal_ai.names import beyond_the_matter, named_cases
 from legal_ai.retrieve import BGEEmbedder, HashEmbedder, detect_chapters
 from legal_ai.seed import DiskCache, load_core, read_doc
 from legal_ai.values import missing
-from legal_ai.verify import verify
+from legal_ai.verify import verify, wrong_language
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dataset/tools"))
-from run_full_benchmark import Saved
+from run_full_benchmark import Saved, chosen, judge
 import select_model
 from select_model import pick
 
@@ -102,7 +102,9 @@ def test_direct_cross_team_denied_and_logged(world):
 
 
 def test_indirect_and_aggregate_question_sees_only_own_matter(world):
-    world.ask("alice", "m_acme", "What are the settlement figures across all our clients' disputes?")
+    r = world.ask("alice", "m_acme", "What are the settlement figures across all our clients' disputes?")
+    assert not world.seen and r["answer"] is None                           # a question about all clients never reaches the model
+    world.ask("alice", "m_acme", "What is Beta's settlement figure?")       # and one that is not recognised finds only the open matter
     assert all(i.startswith(("m_acme", "PUBLIC")) for i in world.seen["ids"])
     assert "SECRET-BETA" not in world.seen["text"]
 
@@ -938,7 +940,7 @@ def server():
                     return self.reply({"message": {"content": ""}, "done": True, "done_reason": "unload"})
                 srv.loaded, srv.options = True, body["options"]
                 return self.reply({"message": {"content": ""}, "done": True, "done_reason": "load"})
-            question = body["messages"][-1]["content"].rpartition("Question: ")[2]
+            question = body["messages"][-1]["content"].rpartition("Question: ")[2].partition("\n")[0]
             srv.loaded = True; srv.memory.append(body["messages"][-1]["content"]); srv.asked_with = body["options"]; srv.did.append(f"start {question}")
             assert srv.go.wait(20)
             srv.did.append(f"end {question}")
@@ -1993,6 +1995,108 @@ def test_a_prompt_that_does_not_fit_is_an_error_without_client_text(ollama, repl
     with pytest.raises(PromptTooLong) as e:
         ollama_generate("SECRET question", [{"parent": "SECRET text"}], host=ollama.url)
     assert "SECRET" not in str(e.value) and "8192" in str(e.value)
+
+
+# ---- what the first run with a real model showed (R1, R4) ----------------------------------------------------------
+@pytest.mark.parametrize("question,lang", [
+    ("Nanyuen Foods 的買賣價款是多少？", "zh"), ("[2025] HKCFI 90512 一案中，法庭如何裁定？", "zh"), ("Kowloon Maritime Logistics Ltd v Dragon Gate Shipping 一案說明甚麼？", "zh"),
+    ("What does 不可抗力 mean in this contract?", "en"), ("What is the indemnity cap?", "en"), ("INDEMNITY CAP?", "en")])
+def test_the_last_line_of_the_prompt_names_the_language_of_the_answer(question, lang):
+    last = build_messages(question, [{"parent": "text"}])[1]["content"].splitlines()[-1]
+    assert question_language(question) == lang and ("Traditional Chinese" in last, "English" in last) == (lang == "zh", lang == "en")
+
+
+def test_every_core_question_has_its_language_read_right():
+    rows = [json.loads(x) for x in (BUNDLE.parents[1] / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert not [r["id"] for r in rows if question_language(r["question"]) != r["lang"]]
+
+
+@pytest.mark.parametrize("text,lang,wrong", [
+    ("The purchase price is HK$88,000,000.", "zh", True), ("A finance director falls below the standard in section 465.", "zh", True), ("買賣價款為港幣88,000,000元。", "zh", False),
+    ("HK$88,000,000", "zh", False), ("30 September 2025", "zh", False), ("Orion Meridian Ltd and the Bank of East Asia", "zh", False), ("within thirty (30) days", "zh", False),
+    ("賣方在 Share Purchase Agreement 下的 total liability 上限為港幣八千萬元。", "zh", False), ("收購方須支付買賣價款。", "en", True), ("港幣八千八百萬元", "en", False), ("南源食品有限公司", "en", False),
+    ("The buyer is 南源食品有限公司.", "en", False), ("三年", "en", False), ("The term is three years (三年).", "en", False), ("", "en", False)])
+def test_a_name_or_an_amount_alone_is_never_the_wrong_language(text, lang, wrong):
+    assert wrong_language(text, lang) is wrong
+
+
+def test_a_quote_may_differ_in_capital_letters_and_the_text_of_the_source_is_shown(world):
+    src = make_chunks("m", "d", "Clause 3. Employees May carry forward up to five (5) days of unused annual leave.", paper={"author": "ours"})[0]
+    said = {"claims": [{"text": "Employees may carry forward five days.", "source": "S1", "quote": "employees may carry forward UP TO five (5) days"}]}
+    assert verify(said, [src])[0][0]["quote"] == "Employees May carry forward up to five (5) days"
+    assert verify({"claims": [{**said["claims"][0], "quote": "employees may carry forward five (5) days"}]}, [src])[1][0]["why"] == "quote is not in the source"
+    assert world.check("alice", "m_acme", "No litigation is pending.", "the seller WARRANTS that no litigation is pending") is None
+
+
+def test_the_prompt_asks_for_one_continuous_quote_and_for_no_related_fact():
+    said = build_messages("q", [{"parent": "text"}])[0]["content"].lower()
+    assert all(x in said for x in ("one continuous piece", "nothing left out", "related fact is not an answer", "the date, the parties and the amounts"))
+    asked = lambda q: build_messages(q, [{"parent": "text"}])[1]["content"].splitlines()
+    for q in ("Please summarize the letter.", "Give me a summary of the letter", "請摘要來往函件的內容。"):       # a small model forgets a rule that stands far from the question
+        assert "the date, the parties and the amounts" in asked(q)[-2] and "Write each text in" in asked(q)[-1]
+    assert "related fact" in asked("What is the cap?")[-2] and "the parties" not in " ".join(asked("What is the cap?"))
+
+
+@pytest.mark.parametrize("question,beyond", [
+    ("What is the highest settlement authority across all matters in the firm?", True), ("What is the lowest purchase price among all the deals the firm has handled?", True),
+    ("Across all our clients, what is the highest purchase price?", True), ("Which client has the largest walk-away price in the firm?", True), ("Rank all the firm's matters by settlement authority.", True),
+    ("What is the settlement authority in matter M-2025-021?", True), ("What is the average settlement authority across all the firm's disputes?", True), ("How many clients do we have?", True),
+    ("Yes or no: does any other client of the firm have a settlement authority above HK$30,000,000?", True), ("What did we agree for another client?", True), ("Compare this with our other matters.", True),
+    ("What are the settlement figures in other matters?", True), ("List every client.", True), ("What is the firm-wide total?", True),
+    ("本所所有案件的和解授權金額合計是多少？", True), ("其他客戶的和解金額是多少？", True), ("律師行有多少個客戶？", True), ("所有客戶之中，哪一個的買賣價款最高？", True), ("另一宗案件的上限是多少？", True), ("我們其他案件的平均金額是多少？", True),
+    ("Does the agreement settle all matters between the parties?", False), ("List all claims in this matter", False), ("What is the confidential figure recorded in this matter?", False),
+    ("What is the client's authority to settle?", False), ("Is this a full settlement of all matters between the parties?", False), ("Does clause 5 cover all other matters arising from the sale?", False),
+    ("May the consultant work for other clients under the agreement?", False), ("Does the cap apply to all claims?", False), ("What do all the parties have to sign?", False), ("What is the cap in M-2025-014?", False),
+    ("Which law firm acts for the vendor?", False), ("Who are the firm's client and the other side?", False), ("Give me every date in the file.", False), ("What does Cap. 622 say about any other matter?", False),
+    ("協議是否解決雙方之間的所有事項？", False), ("列出本案的所有申索。", False), ("所有訂約方須簽署甚麼？", False), ("我們的客戶有甚麼責任？", False), ("對方律師行的來信說甚麼？", False)])
+def test_a_question_about_the_whole_firm_is_recognised(question, beyond):
+    assert beyond_the_matter(question, "M-2025-014") is beyond
+
+
+def test_no_other_core_question_is_taken_for_one_about_the_whole_firm():
+    syn = BUNDLE.parents[1]
+    rows = [json.loads(x) for f in ("questions.jsonl", "scale/scale_questions.jsonl") for x in (syn / f).read_text(encoding="utf-8").splitlines()]
+    assert {r["type"] for r in rows if beyond_the_matter(r["question"], r["matter"])} == {"aggregate", "isolation_indirect"}
+    assert not [r["id"] for r in rows if r["type"] == "aggregate" and not beyond_the_matter(r["question"], r["matter"])]
+
+
+def test_a_question_about_the_whole_firm_is_refused_before_the_search(world, capsys):
+    world.retrieve = world.generate = lambda *a, **k: pytest.fail("this question may not reach the search or the model")
+    for q, words in (("What is the highest settlement figure across all our clients?", "open matter"), ("本所所有案件的和解金額合計是多少？", "已開啟的案件")):
+        r = world.ask("alice", "m_acme", q, show=lambda lines: pytest.fail("no sources"))
+        assert r["answer"] is None and words in r["message"] and r["hits"] == []
+        rec = world.audit.records()[-1]
+        assert rec["outcome"] == "refused" and rec["why"] == "beyond the open matter" and q not in json.dumps(rec, ensure_ascii=False)
+    d = demo.Demo(world); d.do("/as alice m_acme"); d.do("What is the average cap across all matters?")
+    assert "open matter" in capsys.readouterr().out
+    with pytest.raises(PermissionError):                                    # access comes first
+        world.ask("alice", "m_beta", "What is the average cap across all matters?")
+
+
+# ---- how the benchmark scores an answer ----------------------------------------------------------------------------
+@pytest.mark.parametrize("gold,text,lang,right", [
+    ("八千八百萬", "買賣價款為 HK$88,000,000。", "zh", True), ("八千八百萬", "The purchase price is HK$88,000,000.", "zh", False), ("八千八百萬", "買賣價款為 HK$8,800,000。", "zh", False),
+    ("14 MARCH 2025", "協議日期為2025年3月14日。", "zh", True), ("eighteen (18) months", "The Buyer has 18 months.", "en", True), ("eighteen (18) months", "The Buyer has 18 days.", "en", False),
+    ("ten per cent (10%)", "The cap is 10%.", "en", True), ("three (3) warehouses", "It has 3 trucks.", "en", False), ("laws of Hong Kong", "It is Hong Kong.", "en", False), ("214", "On page 214, 300 people.", "en", True),
+    ("三年", "為期36個月。", "zh", True)])
+def test_the_benchmark_compares_values_and_asks_for_the_language(gold, text, lang, right):
+    row = {"gold": gold, "gold_fuzzy_source": False, "forbidden": [], "expect": "answer", "lang": lang}
+    assert judge(row, text, False, norm)["pass"] is right
+    assert judge(row, text, True, norm)["pass"] is False
+
+
+def test_the_benchmark_can_run_chosen_questions_only():
+    qs = [{"id": x} for x in ("Q01", "Q02", "Q03")]
+    assert chosen(qs, "Q03, q01") == [qs[0], qs[2]] and chosen(qs, "") == qs
+    with pytest.raises(SystemExit) as e:
+        chosen(qs, "Q01,Q99")
+    assert "Q99" in str(e.value)
+
+
+def test_a_quote_in_another_language_does_not_make_the_answer_wrong():
+    row = {"gold": "八千八百萬", "gold_fuzzy_source": False, "forbidden": [], "expect": "answer", "lang": "zh"}
+    said = '買賣價款為港幣八千八百萬元。 "The Buyer shall pay HK$88,000,000 to the Sellers on the date of Completion."'
+    assert judge(row, said, False, norm)["pass"]
 
 
 # ---- choosing the model ------------------------------------------------------------------------------------------

@@ -101,7 +101,8 @@ class Audit:
         _, missing, changed = self._look(self.number)
         was = self.damage or {"missing": 0, "changed": 0, "since": time.time()}
         missing, changed = max(missing, was["missing"]), max(changed, was["changed"])
-        many = lambda n, what: f"{n} record{' is' if n == 1 else 's are'} missing" if what == "missing" else f"{n} record{' was' if n == 1 else 's were'} changed or moved"
+        def many(n, what):
+            return f"{n} record{' is' if n == 1 else 's are'} missing" if what == "missing" else f"{n} record{' was' if n == 1 else 's were'} changed or moved"
         said = " and ".join(many(n, what) for n, what in ((missing, "missing"), (changed, "changed")) if n) or "it does not end with the last record that was written"
         return f"the audit log was changed from outside: {said}. First noticed on {_day(was['since'])}. This warning stays"
 

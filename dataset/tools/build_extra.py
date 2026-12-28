@@ -1,8 +1,16 @@
-# Extension of build_synthetic.py (exec'd inside it, so doc(), q(), DOCS, USERS, ... are in scope).
+# The second part of build_synthetic.py. It adds to the lists of build_base.py.
 # Adds: two more teams (Employment, IP), a second Dispute Resolution matter, three invented judgments,
 # more Chinese / OCR / hostile files, more questions, ten closed matters,
 # and a scale corpus (40 filler matters from real CUAD contracts, 60 lawyers, 68 questions).
 # Every name, number and case here is fictional, except the CUAD contracts in the scale part.
+import csv
+import json
+import os
+import random
+import sys
+from pathlib import Path
+
+from build_base import CONFLICTS, EVENTS, M14, M21, M33, MAT, MATTERS, OUT, SYN, USERS, doc, q
 
 M41, M42, M51, M52 = "M-2025-041", "M-2025-042", "M-2025-051", "M-2025-052"
 EXTRA_MANIFEST = []
@@ -816,9 +824,11 @@ def build_scale():
         print("scale part skipped: CUAD source not found")
         return
     data = json.loads(cj.read_text(encoding="utf-8"))["data"]
-    norm = lambda s: re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s)).strip()
+    def norm(s):
+        return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s)).strip()
     # file names were sanitised when exported, so match each CUAD title to its file by content
-    key = lambda s: norm(s)[:300]
+    def key(s):
+        return norm(s)[:300]
     by_key = {key(p.read_text(encoding="utf-8")): p for p in cdir.glob("*.txt")}
     files = {}
     for t in data:

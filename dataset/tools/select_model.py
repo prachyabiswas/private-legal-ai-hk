@@ -330,7 +330,8 @@ def summary(a, checks, results, winner=None, baseline=None):
             except ValueError:
                 broken += 1
         simplified = sum(any(SIMPLIFIED & set(c["text"]) for c in q["system"]["answer"]) for q in rows(out) if q["part"] == "core" and q["lang"] == "zh")
-        score = lambda k: "/".join(map(str, s.get(k, ["-"])))
+        def score(k, s=s):
+            return "/".join(map(str, s.get(k, ["-"])))
         md.append(f"| {'**' + m + '**' if m == winner else m} | {score('answers')} | {score('en')} | {score('zh')} | {r['load']['per_minute']:.1f} | {r['load']['p95']:.0f} s "
                   f"| {c['gpu']}%{', only to compare' if winner and c['gpu'] < checks[winner]['gpu'] else ''} | {'yes' if c.get('together') else 'NO'} | {broken} | {simplified} | {s.get('too_long', [0, 0])[1]} |")
     if winner:

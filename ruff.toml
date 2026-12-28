@@ -1,0 +1,3 @@
+# for the scripts in dataset/tools. The rules are in prototype/pyproject.toml
+extend = "prototype/pyproject.toml"
+src = ["prototype", "dataset/tools"]

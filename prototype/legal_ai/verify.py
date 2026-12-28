@@ -90,7 +90,8 @@ def to_repair(kept, dropped, lang):
 
 
 def _alike(a, b):
-    same = lambda x: difflib.SequenceMatcher(None, str(a.get(x, ""))[:400].lower(), str(b.get(x, ""))[:400].lower()).ratio()
+    def same(x):
+        return difflib.SequenceMatcher(None, str(a.get(x, ""))[:400].lower(), str(b.get(x, ""))[:400].lower()).ratio()
     return same("text") + same("quote") + (a.get("source") == b.get("source")) / 2
 
 

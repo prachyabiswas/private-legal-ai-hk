@@ -19,8 +19,8 @@ from .audit import Audit, sha
 from .crypto_store import KeyFolder, MatterStore, UnfinishedElsewhere, UnsafeFolder, apart, safe_folder, safe_folders, write_whole
 from .gate import PARTNERS, RISK_PARTNER, Gate, Withdrawn, number
 from .ingest import CITE_RE, lang_of, make_chunks, norm, question_language
-from .practice_pack import NoteRefused, problems, rules
 from .names import PLACE_RE, beyond_the_matter, named_cases, not_held, place_numbers, sections
+from .practice_pack import NoteRefused, problems, rules
 from .retrieve import CachedIndex, detect_authorities, fill, search_cached, tok
 from .seed import reader_version
 from .verify import binding, body, merge, standing, to_repair, verify
@@ -327,7 +327,8 @@ class App:
             rows, short = self._events(matter)
             first = {c["pid"]: c for c in self.store.load(matter)["chunks"]}
             todo, of = events.long_ones(rows, short), {s: first[r["pid"]] for r in rows for s in (r["sentence"], *r["also"])}
-        is_open = lambda: matter in self.gate.team_of and self.store.blob_sha256(matter) == version and not (stop and stop.is_set())
+        def is_open():
+            return matter in self.gate.team_of and self.store.blob_sha256(matter) == version and not (stop and stop.is_set())
         passed = 0
         for i in range(0, len(todo), events.BATCH):
             part = todo[i:i + events.BATCH]
@@ -437,7 +438,7 @@ class App:
         # Only the chapters and cases named in the question. One that we do not hold gives nothing, so the system
         # refuses instead of answering from an unrelated ordinance or case. Several of them take turns.
         per_cap = [best(law[c], top_authority, 12) for c in named if c in law]
-        return hits + [h for rank in zip(*(p + [None] * (top_authority - len(p)) for p in per_cap)) for h in rank if h][:max(top_authority, len(per_cap))]
+        return hits + [h for rank in zip(*(p + [None] * (top_authority - len(p)) for p in per_cap), strict=False) for h in rank if h][:max(top_authority, len(per_cap))]
 
     # ---- what a job reads (F14) ------------------------------------------------------------------------------------------
     def _for_job(self, job, matter, topic):

@@ -27,9 +27,9 @@ from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import demo                                                                     # noqa: E402
-from legal_ai import llm                                                        # noqa: E402
-from legal_ai.gate import PARTNERS                                              # noqa: E402
+import demo  # noqa: E402
+from legal_ai import llm  # noqa: E402
+from legal_ai.gate import PARTNERS  # noqa: E402
 
 OWN = "127.0.0.1"
 OUTSIDE = [("1.1.1.1", 443), ("8.8.8.8", 53), ("9.9.9.9", 443), ("2606:4700:4700::1111", 443)]      # public name servers, which answer from everywhere
@@ -104,7 +104,7 @@ class Guard:
             self._hooked = True
         self.on, self.rows, self.looks, self._whose, self._seen = True, Counter(), 0, {}, set()
         with contextlib.suppress(ImportError):
-            import psutil                                                       # noqa: F401
+            import psutil  # noqa: F401
             self._thread = threading.Thread(target=self._watch, daemon=True)
             self._thread.start()
         return self
@@ -216,7 +216,7 @@ def run(a, home):
             return steps
         codes = []
         for title, line in STEPS:
-            step(title, lambda: typed(line), lambda: d.last)                    # `last` is the answer, and only if a claim passed the check
+            step(title, lambda line=line: typed(line), lambda: d.last)                    # `last` is the answer, and only if a claim passed the check
             codes.append(d.app.audit.records()[-1]["hash"][:12])
             d.last = None
         partner = next(p for p, team in PARTNERS.items() if team == d.app.gate.team_of[MATTER])

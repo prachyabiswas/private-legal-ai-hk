@@ -48,12 +48,22 @@ from legal_ai import events, jobs
 from legal_ai.app import TEAM_STYLES, App, Stopped, clause_name
 from legal_ai.crypto_store import FolderInUse, KeyFolder, OldBackup, UnfinishedElsewhere, UnsafeFolder, safe_folders
 from legal_ai.gate import PARTNERS, RISK_PARTNER
+from legal_ai.llm import (
+    HOST,
+    MODEL,
+    TooLittleMemory,
+    forget,
+    load,
+    ollama_generate,
+    ollama_job,
+    ollama_repair,
+    ollama_shorten,
+    own_computer,
+)
 from legal_ai.page_view import PageServer
 from legal_ai.practice_pack import NoteRefused
-from legal_ai.llm import HOST, MODEL, TooLittleMemory, forget, load, ollama_generate, ollama_job, ollama_repair, ollama_shorten, own_computer
 from legal_ai.retrieve import BGEEmbedder, CrossEncoderReranker, HashEmbedder, tok
 from legal_ai.seed import DiskCache, load_core, read_doc
-
 
 STOP = set(tok("what which who whom when where how is are was were the a an of in on to for and or under does do did can has have it this that"))
 

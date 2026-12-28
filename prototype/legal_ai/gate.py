@@ -2,7 +2,6 @@
 In the running system change access through the functions of App (grant, move_team, offboard, add_conflict, decide, revoke): they also lock, save and log."""
 import unicodedata
 
-
 PARTNERS = {"partner.ma": "ma", "partner.dr": "dr", "partner.emp": "emp", "partner.ip": "ip"}     # each opens the audit records of one team
 RISK_PARTNER = "risk.partner"           # decides on conflicts and opens every audit record. No role asks questions on a matter
 

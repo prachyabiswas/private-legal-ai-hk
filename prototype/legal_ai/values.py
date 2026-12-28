@@ -147,7 +147,8 @@ def read(text):
 
     def date(m):
         g = m.groupdict()
-        num = lambda s: None if s is None else int(x) if (x := _chinese(s)) is not None else -1
+        def num(s):
+            return None if s is None else int(x) if (x := _chinese(s)) is not None else -1
         return [("date", (num(g.get("y")), _month(g["m"]) or num(g["m"]) if g.get("m") else None, num(g.get("d"))))]
 
     def scanned_date(m):
@@ -212,7 +213,7 @@ def full_dates(text):
 
 def _same(a, b):
     if a.kind == "date":
-        return b.kind == "date" and all(x is None or x == y for x, y in zip(a.value, b.value)) \
+        return b.kind == "date" and all(x is None or x == y for x, y in zip(a.value, b.value, strict=False)) \
             or b.kind == "number" and a.value[1:] == (None, None) and b.value == a.value[0]
     if a.kind == "money" and b.kind == "money":
         return a.value[1] == b.value[1] and (a.value[0] == b.value[0] or None in (a.value[0], b.value[0]))

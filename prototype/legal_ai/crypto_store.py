@@ -16,7 +16,6 @@ from pathlib import Path
 import numpy as np
 from cryptography.fernet import Fernet, InvalidToken
 
-
 REPO = Path(__file__).resolve().parents[2]
 
 

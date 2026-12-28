@@ -254,7 +254,7 @@ def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title
         bits = [b for b in (doc_title and f"Document: {doc_title}", where) if b]
         label = f"[{', '.join(bits)}] " if bits else ""
         passages += [(clause, label, parent) for parent in split_words(norm(block), 1500, 150)]
-    for pi, ((clause, label, parent), mark) in enumerate(zip(passages, _scan_marks([p for *_, p in passages], scan))):
+    for pi, ((clause, label, parent), mark) in enumerate(zip(passages, _scan_marks([p for *_, p in passages], scan), strict=False)):
         pid = f"{matter}-{doc_id}-p{pi}"
         for ci, child in enumerate(split_words(parent, 400, 80)):
             chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged, clause=clause, scan=mark, **about))

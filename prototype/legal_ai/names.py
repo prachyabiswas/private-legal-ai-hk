@@ -91,7 +91,8 @@ def _laws(text):
 
 def _case_words(text):
     """The names in "Alpha Ltd v Omega Ltd" that must be there: every word before the v, and the first one after it."""
-    named = lambda s: [w.strip(".,'").removesuffix("'s") for w in s.split() if w.lower() not in _PLAIN_WORDS]
+    def named(s):
+        return [w.strip(".,'").removesuffix("'s") for w in s.split() if w.lower() not in _PLAIN_WORDS]
     text = re.sub(r"(?<=[A-Za-z.])訴(?=[A-Z])", " v ", text)
     for m in CASE_RE.finditer(text):
         yield m.group(0).strip(), named(m["re"])[:1] if m["re"] else named(m["a"]) + named(m["b"])[:1]
@@ -177,7 +178,8 @@ def foreign(claim, quote, src, laws=()):
     label = norm(src.get("label", ""))
     text = norm(src["parent"][len(src.get("label", "")):])
     law, bad = src["kind"] == "authority", []
-    tight = lambda s: re.sub(r"\s", "", s)
+    def tight(s):
+        return re.sub(r"\s", "", s)
 
     held = {tight(x) for x in laws}
     own_law = tight(str(src.get("cap", ""))) if law else ""
@@ -193,7 +195,8 @@ def foreign(claim, quote, src, laws=()):
     bad += [raw for raw, words in _case_words(claim) if not all(re.search(rf"(?<![A-Za-z]){re.escape(w)}(?![a-z])", known, re.I) for w in words)]
 
     own, quoted = _own_places(src), list(_places(quote))
-    like = lambda a, b: a == b or "條" in (a, b) and {a, b} & {"s", "art", "clause"}
+    def like(a, b):
+        return a == b or "條" in (a, b) and {a, b} & {"s", "art", "clause"}
     for kind, n, subs, raw in _places(claim):
         mine = own.get(kind, "").upper()
         if mine and (mine == n or mine.startswith(n + ".")) and all(x in text for x in subs):

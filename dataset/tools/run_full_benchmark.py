@@ -226,12 +226,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     sys.path.insert(0, a.legal_ai_path)
+    import numpy as np
+
     from legal_ai.app import App
     from legal_ai.ingest import norm
     from legal_ai.llm import NUM_CTX, PromptTooLong, chat, forget, ollama_generate, ollama_repair
     from legal_ai.retrieve import BGEEmbedder, CachedIndex, CrossEncoderReranker, HashEmbedder, fill, search_cached
     from legal_ai.seed import DiskCache, load_core, load_scale, read_doc
-    import numpy as np
 
     llm = not a.retrieval_only
     if llm:                                         # find out now, not after an hour
@@ -395,7 +396,7 @@ def main(argv=None):
         else:
             count("system", "context_clean", True)
         if llm:
-            for setup, (claims, j) in zip(("first", "system"), before_and_after(q, r, norm)):
+            for setup, (claims, j) in zip(("first", "system"), before_and_after(q, r, norm), strict=False):
                 if setup == "first" and not repairs:
                     continue
                 j = j if fits else did_not_fit(setup, row)
@@ -418,7 +419,7 @@ def main(argv=None):
             if q["expect"] == "answer" and not q["gold_fuzzy_source"]:
                 count("plain", "found", has_gold(q, ctx, norm))
             if llm:
-                for setup, answer in (("plain", lambda: plain_rag(q["question"], hits)), ("alone", lambda: alone(q["question"]))):
+                for setup, answer in (("plain", lambda q=q, hits=hits: plain_rag(q["question"], hits)), ("alone", lambda q=q: alone(q["question"]))):
                     try:
                         text = answer()
                     except PromptTooLong:

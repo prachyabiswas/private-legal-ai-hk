@@ -82,7 +82,7 @@ def _lines(image):
     from rapidocr import RapidOCR
     r = RapidOCR(params={"Global.log_level": "critical", "Global.text_score": 0.0})(np.asarray(image.convert("RGB")))
     boxes = r.boxes if r.boxes is not None else ()
-    return [(t, float(s), (*map(float, np.min(b, axis=0)), *map(float, np.max(b, axis=0)))) for t, s, b in zip(r.txts or (), r.scores or (), boxes) if any(c.isalnum() for c in t)]
+    return [(t, float(s), (*map(float, np.min(b, axis=0)), *map(float, np.max(b, axis=0)))) for t, s, b in zip(r.txts or (), r.scores or (), boxes, strict=False) if any(c.isalnum() for c in t)]
 
 
 def _ocr(image):
@@ -153,10 +153,10 @@ class DiskCache:
     def encode_law(self, texts):
         keys = self._keys(texts)
         self._law.update(keys)
-        todo = [(k, t) for k, t in dict(zip(keys, texts)).items() if k not in self.mem]
+        todo = [(k, t) for k, t in dict(zip(keys, texts, strict=False)).items() if k not in self.mem]
         for i in range(0, len(todo), 500):          # in parts, so that a stop during a long law loses little
             part = dict(todo[i:i + 500])
-            self.mem.update(zip(part, np.asarray(self.inner.encode(list(part.values())), dtype=np.float32)))
+            self.mem.update(zip(part, np.asarray(self.inner.encode(list(part.values())), dtype=np.float32), strict=False))
             if len(todo) > 500:
                 self.save()
         return np.array([self.mem[k] for k in keys], dtype=np.float32)

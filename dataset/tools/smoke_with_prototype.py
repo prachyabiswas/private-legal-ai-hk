@@ -2,6 +2,7 @@
 Run: python3 tools/smoke_with_prototype.py
 """
 import sys
+
 from run_full_benchmark import main
 
 sys.exit(main(["--embedder", "hash", "--reranker", "none", "--retrieval-only", *sys.argv[1:]]))

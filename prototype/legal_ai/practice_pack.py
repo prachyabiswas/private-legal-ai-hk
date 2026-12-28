@@ -235,7 +235,8 @@ def fitting(items, question, texts, lang):
         return word in text if _ZH_RE.search(word) else re.search(rf"\b{re.escape(word)}s?\b", text) is not None
     party = [i for i in items if i["what"] == "party" and i["slot"].endswith(lang)
              and any(stands(w.lower(), there) for forms in ROLES[i["slot"].split()[0]] for w in forms.split())]
-    halves = lambda i: re.fullmatch(r"(.+) \((.+)\)", i["value"]).groups()
+    def halves(i):
+        return re.fullmatch(r"(.+) \((.+)\)", i["value"]).groups()
     terms = [i for i in items if i["what"] == "term" and any(stands(w, there) for w in halves(i))]
     return party + sorted(terms, key=lambda i: not any(stands(w, asked) for w in halves(i)))[:TERMS]
 

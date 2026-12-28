@@ -182,7 +182,8 @@ def check():
         print(f"{table.__name__ + '.csv':24} {len(got):6} rows  {'ok' if got == want else 'DIFFERENT'}")
         if got != want:
             bad.append(table.__name__)
-    squeeze = lambda s: re.sub(r"\s+", "", s)
+    def squeeze(s):
+        return re.sub(r"\s+", "", s)
     laws = rows_of(OUT / "law_sections.csv")
     for p in (REAL / "authority").glob("cap*.txt"):     # nothing may be lost when a law is cut into sections
         body = p.read_text(encoding="utf-8").split(RULE, 1)[1]

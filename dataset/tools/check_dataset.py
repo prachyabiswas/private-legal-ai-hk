@@ -54,7 +54,7 @@ for p in [*(SYN / "matters").rglob("*.pdf"), *(SYN / "judgments").glob("*.pdf")]
     files[(p.parent.name, p.name)] = norm(raw_pdf[p.name]) or norm(truth)       # a scan has no text of its own
 cuad = {p.name: norm(p.read_text(encoding="utf-8")) for p in (REAL / "cuad_contracts").glob("*.txt")}
 
-qs = [json.loads(l) for l in (SYN / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
+qs = [json.loads(line) for line in (SYN / "questions.jsonl").read_text(encoding="utf-8").splitlines()]
 
 # 1. gold in source
 for r in qs:
@@ -228,7 +228,7 @@ if sc.exists():
     su = json.loads((sc / "scale_users.json").read_text())
     if len(su["users"]) != 60:
         fail("scale users not 60")
-    sq = [json.loads(l) for l in (sc / "scale_questions.jsonl").read_text(encoding="utf-8").splitlines()]
+    sq = [json.loads(line) for line in (sc / "scale_questions.jsonl").read_text(encoding="utf-8").splitlines()]
     team_of = su["matters"]
     in_matter = {(r["matter"], r["cuad_file"]) for r in rows}
     udict = {u["user"]: u for u in su["users"]}

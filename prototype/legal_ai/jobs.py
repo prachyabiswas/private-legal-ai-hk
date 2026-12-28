@@ -6,7 +6,6 @@ import json
 import re
 from typing import NamedTuple
 
-from .ingest import norm
 from .llm import LANGUAGE, NUM_CTX, _advice, _safe, _tag
 from .retrieve import tok
 from .values import read
@@ -81,19 +80,22 @@ class Form(NamedTuple):
 def form(job, lang, items, team):
     """The form of the team, if its partner approved it and every heading is one of our parts. If the team has it in the other language
     only, with our own translation of the headings. Otherwise the form of the firm. `items` are the approved ones of the pack."""
-    heading = lambda key, to: PARTS[key].zh if to == "zh" else PARTS[key].en
-    fits = lambda keys: all(keys) and len(set(keys)) == len(keys) and all((k in TABLE) == (job == "chronology") for k in keys)
+    def heading(key, to):
+        return PARTS[key].zh if to == "zh" else PARTS[key].en
+    def fits(keys):
+        return all(keys) and len(set(keys)) == len(keys) and all((k in TABLE) == (job == "chronology") for k in keys)
     for of in (lang, "zh" if lang == "en" else "en") if job != "issues" else ():
         item = next((i for i in items if i["what"] == "headings" and i["slot"] == NAMES[job][of == "zh"]), None)
         words = item["value"].split(", ") if item else []
         keys = [_BY_HEADING.get(w.lower()) for w in words]
         if item and fits(keys):
-            return Form(job, lang, tuple((k, w if of == lang else heading(k, lang)) for k, w in zip(keys, words)), team, (item,))
+            return Form(job, lang, tuple((k, w if of == lang else heading(k, lang)) for k, w in zip(keys, words, strict=False)), team, (item,))
     return Form(job, lang, tuple((k, heading(k, lang)) for k in OF_THE_FIRM[job].split()), None, ())
 
 
 _ZH_DIGIT = "〇一二三四五六七八九"
-_zh = lambda n: ("" if n < 20 else _ZH_DIGIT[n // 10]) + ("十" if n > 9 else "") + (_ZH_DIGIT[n % 10] if n % 10 else "")
+def _zh(n):
+    return ("" if n < 20 else _ZH_DIGIT[n // 10]) + ("十" if n > 9 else "") + (_ZH_DIGIT[n % 10] if n % 10 else "")
 _MONTHS = "January February March April May June July August September October November December".split()
 DATE_FORMS = {"year-month-day in figures": lambda y, m, d: f"{y}-{m:02d}-{d:02d}", "day, month as a word, year": lambda y, m, d: f"{d} {_MONTHS[m - 1]} {y}",
               "month as a word, day, year": lambda y, m, d: f"{_MONTHS[m - 1]} {d}, {y}", "day/month/year in figures": lambda y, m, d: f"{d}/{m}/{y}",

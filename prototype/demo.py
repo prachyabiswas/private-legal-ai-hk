@@ -1,8 +1,8 @@
 """Live demo. Runs offline once the models are on the machine.
 
-  python3 demo.py --dataset ../dataset                                   # real models
-  python3 demo.py --dataset ../dataset --embedder hash --llm none        # no models: quotes only
-  python3 demo.py --dataset ../dataset --overnight                       # shortens the long sentences in the tables of events, then ends
+  python3 demo.py                                   # real models
+  python3 demo.py --embedder hash --llm none        # no models: quotes only
+  python3 demo.py --overnight                       # shortens the long sentences in the tables of events, then ends
   Add --fresh to start again from zero. It deletes the three folders of the demo in your home folder.
 
 Then type a question, or a command:
@@ -111,6 +111,19 @@ def start_again(a):
 
 
 quote_only.wait = 0
+DATASET = Path(__file__).resolve().parent.parent / "dataset"
+NO_MODELS = "python demo.py --embedder hash --llm none"
+
+
+def embedder(name):
+    """The real one. If something is missing, the program ends and says what, without a traceback."""
+    try:
+        return BGEEmbedder(name)
+    except ImportError:
+        why = "The package sentence-transformers is not installed, or it cannot be loaded. Get it with: pip install sentence-transformers"
+    except OSError:                             # the message of the hub is long and talks about a network that we never use
+        why = f"The embedding model {name} is not on this computer. README.md in this folder shows how to get it"
+    sys.exit(f"{why}\nWithout any model, the demo runs with: {NO_MODELS}")
 
 
 def build(a):
@@ -120,8 +133,10 @@ def build(a):
             own_computer(a.host)
     except (UnsafeFolder, ValueError) as e:
         sys.exit(f"REFUSED: {e}")
+    if not (Path(a.dataset) / "synthetic").is_dir():
+        sys.exit(f"There is no dataset in {a.dataset}. Give its folder with --dataset")
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(BGEEmbedder(a.embedder), Path(__file__).parent / "cache")     # public law only
+    emb = HashEmbedder() if a.embedder == "hash" else DiskCache(embedder(a.embedder), Path(__file__).parent / "cache")     # public law only
     rer = None if a.reranker == "none" or a.embedder == "hash" else CrossEncoderReranker(a.reranker)
     gen = quote_only if a.llm == "none" else lambda q, h, s: ollama_generate(q, h, s, a.model, a.host)
     try:
@@ -166,7 +181,7 @@ def load_model(model, host):
         why = f"{model} is not on this computer. Get it with: ollama pull {model}" if e.code == 404 else f"The model server refused to load {model} (HTTP error {e.code})"
     except (OSError, HTTPException, ValueError):
         why = f"The model server at {host} does not answer. Start Ollama"
-    print(f"WARNING: {why}. Until it works you see the sources, but no answers")
+    print(f"WARNING: {why}. Until it works you see the sources, but no answers.\n  Without any model, the demo runs with: {NO_MODELS}")
 
 
 def warn(app):
@@ -307,7 +322,7 @@ FOLDERS = {"key_dir": "legal-ai-keys", "run_dir": "legal-ai-demo", "backup_dir":
 
 def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--dataset", required=True)
+    p.add_argument("--dataset", default=str(DATASET), help="default: %(default)s")
     p.add_argument("--embedder", default="BAAI/bge-m3")
     p.add_argument("--reranker", default="none", help="such as BAAI/bge-reranker-v2-m3, for a server with a graphics card. On a processor one search then takes a minute (default: none)")
     p.add_argument("--llm", choices=["ollama", "none"], default="ollama")
@@ -394,18 +409,19 @@ class Demo:
     @staticmethod
     def wait(run, stop=None):
         """Runs it in a second thread, because Ctrl+C reaches only the first one. So it never cuts a withdrawal in half."""
-        got = {}
+        got, done = {}, threading.Event()       # not join(): before Python 3.13, Ctrl+C in it makes the thread look finished
 
         def work():
             try:
                 got["value"] = run()
             except Exception as e:
                 got["error"] = e
-        t = threading.Thread(target=work, daemon=True)
-        t.start()
-        while t.is_alive():
+            finally:
+                done.set()
+        threading.Thread(target=work, daemon=True).start()
+        while not done.is_set():
             try:
-                t.join(.1)
+                done.wait(.1)
             except KeyboardInterrupt:
                 if stop:
                     stop.set()

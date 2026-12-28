@@ -564,6 +564,8 @@ class App:
             raise ValueError(f"there is no such job. The jobs are {', '.join(jobs.JOBS)}")
         asked, lang, form, left, table = f"/{job} {question}".strip() if job else question, question_language(question), None, 0, None
         who = {**self._names(user, matter), "q": fingerprint("question", asked), **({"job": job} if job else {})}
+        if job == "risk" and PLACE_RE.fullmatch(bare := f"clause {norm(question).strip().rstrip('.')}"):
+            question = bare                     # "/risk 9.2" means "/risk clause 9.2"
         try:
             with self._lock:
                 self.gate.check(user, matter)   # one matter per request: no cross-matter or aggregate questions

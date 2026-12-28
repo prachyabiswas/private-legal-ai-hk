@@ -138,7 +138,7 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 615 of 615 pass on Python 3.14 |
+| Automated tests | 625 of 625 pass on Python 3.14 |
 | Search, with the real embedding model | the passage with the answer found for 66 of 66 questions. The right section found for 16 of 21 law questions that do not name the law. For the other 5 it is in the list of law that may fit, but the lawyer sees that list only if there is no answer: in 2 of these 5 |
 | Practice pack after a withdrawal | the same, byte for byte, as a pack made without that matter, for each of the 10 closed matters |
 | Access decisions | correct for all 207 test questions and all 5 access requests |

@@ -598,6 +598,14 @@ def test_ctrl_c_stops_the_answer_and_not_the_demo(screen, monkeypatch, capsys):
     assert "alice" in capsys.readouterr().out and next(typed, None) is None
 
 
+def test_ctrl_c_never_ends_the_wait_too_early(monkeypatch):
+    """Before Python 3.13, a thread counts as finished once Ctrl+C has interrupted join(). So the wait may not ask the thread."""
+    monkeypatch.setattr(threading.Thread, "is_alive", lambda self: False)
+    assert demo.Demo.wait(lambda: time.sleep(.3) or "done") == "done"
+    with pytest.raises(ValueError):
+        demo.Demo.wait(lambda: time.sleep(.3) or int("x"))
+
+
 def test_a_command_during_an_answer(screen):
     screen.generate = quote_only
     question = "What does the seller warrant about pending litigation against the company?"
@@ -647,6 +655,27 @@ def test_the_demo_uses_the_agreed_folders_and_refuses_a_bad_one(capsys):
     with pytest.raises(SystemExit):
         demo.build(demo.options(["--dataset", "x", "--embedder", "hash", "--llm", "none", "--run-dir", str(REPO / "prototype/run")]))
     assert not (REPO / "prototype/run").exists()
+
+
+def test_the_demo_finds_the_dataset_next_to_it(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)                                             # from every folder
+    assert Path(demo.options([]).dataset) == REPO / "dataset"
+    assert demo.options(["--dataset", "x"]).dataset == "x"
+    base = ["--embedder", "hash", "--llm", "none", "--run-dir", str(tmp_path / "run"), "--key-dir", str(tmp_path / "keys")]
+    with pytest.raises(SystemExit) as e:
+        demo.build(demo.options([*base, "--dataset", str(tmp_path / "nothing")]))
+    assert "no dataset" in str(e.value) and "--dataset" in str(e.value) and not (tmp_path / "run").exists()
+
+
+@pytest.mark.parametrize("error, words", [(ImportError("No module named 'sentence_transformers'"), ("sentence-transformers", "pip install")),
+                                          (OSError("a long text of the hub"), ("BAAI/bge-m3", "not on this computer"))])
+def test_without_the_model_packages_the_demo_says_what_is_missing(tmp_path, monkeypatch, error, words):
+    def missing(name):
+        raise error
+    monkeypatch.setattr(demo, "BGEEmbedder", missing)
+    with pytest.raises(SystemExit) as e:
+        demo.build(demo.options(["--run-dir", str(tmp_path / "run"), "--key-dir", str(tmp_path / "keys")]))
+    assert all(w in str(e.value) for w in (*words, demo.NO_MODELS)) and "long text" not in str(e.value) and not (tmp_path / "run").exists()
 
 
 @pytest.fixture
@@ -2073,6 +2102,7 @@ def test_unread_file_is_reported_to_the_lawyer(bundle, tmp_path, no_ocr, capsys)
     app = restart(app); load_core(app, bundle)                              # still there after a restart
     assert sum(bool(p["unread"]) for p in app.papers("cheryl.fong", "M-2025-022")) == 1
     no_ocr()                                                                # and read by itself once rapidocr is installed
+    pytest.importorskip("rapidocr")
     app = restart(app); load_core(app, bundle)
     papers = app.papers("cheryl.fong", "M-2025-022")
     assert len(papers) == 5 and not any(p["unread"] for p in papers) and {p["doc"]: p["number"] for p in papers}[memo["doc"]] == memo["number"]
@@ -2660,7 +2690,8 @@ def test_the_demo_loads_the_model_before_the_first_question(ollama, waits, capsy
     demo.load_model("some-model", ollama.url)
     assert "some-model is not on this computer" in capsys.readouterr().out
     demo.load_model("some-model", "http://127.0.0.1:9")
-    assert "does not answer" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "does not answer" in said and demo.NO_MODELS in said
 
 
 def test_model_settings_match_the_chosen_model(ollama):
@@ -3442,6 +3473,23 @@ def test_the_search_of_a_risk_note(deal, monkeypatch, whole):
     assert "no current agreement" in r["message"].lower() and "note" not in r and len(asked) == 2 and whole.audit.records()[-1]["why"] == "no such clause"
     whole.ask("amy.wong", "M-2025-014", "clause 9.2", job="risk")
     assert [(h["doc"], h.get("about")) for h in asked[2][0].hits] == [("spa_draft_v2_txt", None), ("dd_memo_txt", "the same subject")]
+
+
+@pytest.mark.parametrize("bare", ["9.2", " 9.2 ", "９.２", "9.2(a)", "9.2."])
+def test_a_bare_number_after_risk_means_that_clause(whole, monkeypatch, bare):
+    asked = told(whole, monkeypatch, *[lambda request: {}] * 2)
+    named, meant = whole.ask("amy.wong", "M-2025-014", "clause 9.2", job="risk"), whole.ask("amy.wong", "M-2025-014", bare, job="risk")
+    assert [h["id"] for h in meant["hits"]] == [h["id"] for h in named["hits"]] and meant["hits"][0]["clause"] == "9.2"
+    assert asked[-1][0].topic in ("clause 9.2", "clause 9.2(a)")
+
+
+def test_a_bare_number_of_no_clause_is_refused_and_a_value_is_a_topic(whole, monkeypatch):
+    asked = told(whole, monkeypatch, *[lambda request: {}] * 4)
+    r = whole.ask("amy.wong", "M-2025-014", "99", job="risk")
+    assert r["message"] == "No current agreement of this matter has a clause 99." and not asked
+    whole.ask("amy.wong", "M-2025-014", "10%", job="risk")
+    assert asked[0][0].topic == "10%"
+
 
 
 def test_an_advice_note_gives_the_law_five_places_without_the_limit(whole, monkeypatch):

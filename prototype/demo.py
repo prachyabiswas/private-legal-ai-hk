@@ -779,12 +779,12 @@ def overnight(app):
 
 
 def main():
+    sys.stdout.reconfigure(errors="replace")  # Chinese in a window or a file that cannot show it, also in the text of --help
     a = options()
     if a.overnight and a.llm == "none":
         sys.exit("REFUSED: --overnight needs the model. Without one, every sentence stays as it is, and /chronology works")
     if a.fresh:
         start_again(a)
-    sys.stdout.reconfigure(errors="replace")  # Chinese in a window or a file that cannot show it
     app = build(a)
     if a.overnight:
         overnight(app)

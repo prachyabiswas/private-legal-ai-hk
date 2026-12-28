@@ -1,7 +1,9 @@
 """Tests for demo.py."""
 
 import _thread
+import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -280,3 +282,14 @@ def test_the_screen_counts_one_passage():
 def test_a_long_quote_is_cut_on_the_screen_with_a_mark():
     c = {"where": "Document: a", "doc": "a", "version": "2025-01-01", "standing": None, "quote": "word " * 60}
     assert '[...]"' in demo.source_of(c) and len(demo.source_of(c)) < 300 and "[...]" not in demo.source_of({**c, "quote": "x" * 200})
+
+
+# ---- the options -----------------------------------------------------------------------------------------------------
+def test_the_help_can_go_into_a_file_that_cannot_show_chinese(tmp_path):
+    """Windows writes a file in cp1252 unless it is told otherwise."""
+    path = tmp_path / "help.txt"
+    with path.open("wb") as f:
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        done = subprocess.run([sys.executable, demo.__file__, "--help"], stdout=f, stderr=subprocess.PIPE, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr.decode(errors="replace")[-300:]
+    assert "/chronology ??" in path.read_text(encoding="cp1252") and "--fresh" in path.read_text(encoding="cp1252")

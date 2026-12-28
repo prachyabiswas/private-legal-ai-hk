@@ -102,4 +102,10 @@ def certificate(matter, line, r):
         if not r["found"]
         else ["SOMETHING IS LEFT. Delete these by hand and search again:", *(f"- {f}" for f in r["found"])]
     )
+    if n := line.get("exports"):
+        lines += [
+            "",
+            f"STILL OUTSIDE THIS SYSTEM: {many(n, 'Word file')} with answers from this matter. This program cannot delete a file that a lawyer saved.",
+            "The audit log names who saved each one, and when. The firm has to ask for them.",
+        ]
     return "\n".join([*lines, "", f"Audit record: {r['hash']}", ""])

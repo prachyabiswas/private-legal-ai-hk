@@ -977,6 +977,30 @@ class App:
             [c for c in m["chunks"] if c["doc"] == passage["doc"]],
         )
 
+    # ---- for the page in the browser ----------------------------------------------------------------------------
+    def session_number(self, user):
+        """A new session keeps this number. Every move, decision or conflict that ends the sessions of a lawyer changes it."""
+        with self._lock:
+            return self._ended[user]
+
+    def in_session(self, user, number):
+        with self._lock:
+            return (user in self.gate.users or user in PARTNERS or user == RISK_PARTNER) and self._ended[user] == number
+
+    def closed_matters(self, user):
+        """The closed matters whose style a partner looks after. The risk partner sees all."""
+        with self._lock:
+            return sorted(m for m, team in self._closed.items() if user == RISK_PARTNER or PARTNERS.get(user) == team)
+
+    def exported(self, user, matter, r, data):
+        """An answer leaves as a file. From then on this program cannot delete it, so the log and the deletion certificate say so."""
+        who = {**self._names(user, matter), "of": r["audit_hash"][:24]}
+        with self._lock:
+            if not self._may_open(user, matter):
+                self.audit.append(**who, outcome="denied")
+                raise PermissionError(f"{user} may not open {matter}")
+            self.audit.append(**who, outcome="exported", file=self.key_folder.fingerprint("file", sha(data)), claims=len(r["answer"]))
+
     # ---- changes ------------------------------------------------------------------------------------------------
     # `by` is the name of the person who recorded the change
     def grant(self, user, matter, by="system"):
@@ -1119,6 +1143,7 @@ class App:
                 "passages": len({c["pid"] for c in papers["chunks"]}),
                 "style_notes": len(style["chunks"]),
                 "questions": len(sealed),
+                "exports": sum(r["outcome"] == "exported" and r.get("matter") == matter for r in self.audit.records()),
             },
         )
         self._styles.pop(matter, None)

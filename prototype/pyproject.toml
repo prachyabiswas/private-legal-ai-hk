@@ -17,7 +17,8 @@ dependencies = [
 [project.optional-dependencies]
 ocr = ["rapidocr", "onnxruntime"]               # reads scans, with the network off: the models are inside the package
 models = ["sentence-transformers"]              # the search with a real embedding model
-dev = ["pytest", "psutil", "ruff"]              # psutil sees the connections of the model server, for offline_proof.py
+web = ["starlette", "uvicorn", "python-docx"]   # the page in the browser, and Word files
+dev = ["pytest", "psutil", "ruff", "httpx2"]    # httpx2 tests the page. psutil sees the connections of the model server, for offline_proof.py
 
 [project.scripts]
 legal-ai = "demo:main"
@@ -25,6 +26,9 @@ legal-ai = "demo:main"
 [tool.setuptools]
 packages = ["legal_ai"]
 py-modules = ["demo", "offline_proof"]
+
+[tool.setuptools.package-data]
+legal_ai = ["pages/*"]                          # the files of the page in the browser
 
 [tool.uv]
 environments = ["sys_platform == 'win32' and python_version < '3.15'", "sys_platform == 'linux' and python_version < '3.15'"]     # onnxruntime has no file for 3.15 yet

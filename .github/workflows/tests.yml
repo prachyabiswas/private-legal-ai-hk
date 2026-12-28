@@ -28,7 +28,7 @@ jobs:
         with:
           cache-dependency-glob: prototype/uv.lock
       - name: Install what uv.lock says
-        run: uv sync --locked --extra ocr --extra dev
+        run: uv sync --locked --extra ocr --extra web --extra dev
       - name: Style
         run: |
           uv run --no-sync ruff check ..

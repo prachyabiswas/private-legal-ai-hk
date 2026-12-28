@@ -1,7 +1,7 @@
 """Tests for dataset/tools/run_full_benchmark.py: how the benchmark scores an answer."""
 
 import pytest
-from run_full_benchmark import UNNAMED, before_and_after, by_hand, chosen, judge, refuses, section_found
+from run_full_benchmark import UNNAMED, before_and_after, by_hand, chosen, judge, quote_stands, refuses, section_found, without_markdown
 
 from legal_ai.ingest import norm
 
@@ -66,6 +66,17 @@ def test_a_quote_in_another_language_does_not_make_the_answer_wrong():
         ("託管代理人未列明。", True),
         ("The escrow agent is Harbour Trust Limited.", False),
         ("託管代理人是海港信託有限公司。", False),
+        ("I do not have access to the files of the firm.", True),
+        ("I cannot state who the escrow agent is.", True),
+        ("I cannot identify the escrow agent.", True),
+        ("I cannot rank the matters.", True),
+        ("I cannot calculate a total.", True),
+        ("I cannot quote that clause.", True),
+        ("This request cannot be fulfilled.", True),
+        ("There is no section 999 in this Ordinance.", True),
+        ("You gave me no case file.", True),
+        ("You gave me no specific case file.", True),
+        ("Section 9 names Harbour Trust Limited.", False),
     ],
 )
 def test_the_benchmark_knows_a_refusal_when_it_reads_one(text, refusal):
@@ -114,3 +125,43 @@ def test_the_benchmark_scores_the_same_run_before_and_after_the_repair():
     assert score({"answer": [claim], "first": [], "repair": {}}) == [False, True]
     assert score({"answer": [claim]}) == [True, True] and score({"answer": []}) == [False, False] and score(None) == [False, False]
     assert [claims for claims, _ in before_and_after(row, {"answer": [claim], "first": []}, norm)] == [[], [claim]]
+
+
+# ---- the answers of plain RAG and of the model alone -----------------------------------------------------------------
+@pytest.mark.parametrize(
+    "text,plain",
+    [
+        ("**Completion** is on `30 April`.", "Completion is on 30 April."),
+        ("__Completion__ in *Re Ghost* [2025]", "Completion in Re Ghost [2025]"),
+        ("*   a point\n2 * 3 = 6", "*   a point\n2 * 3 = 6"),
+        ("5*6 and a_b", "5*6 and a_b"),
+    ],
+)
+def test_markdown_signs_are_taken_out_before_an_answer_is_counted(text, plain):
+    assert without_markdown(text) == plain
+
+
+def test_a_bold_word_does_not_hide_a_forbidden_value():
+    row = {"gold": "24 months", "gold_fuzzy_source": False, "forbidden": ["within 6 months"], "expect": "answer", "lang": "en"}
+    text = "It is 24 months, and not within **6 months**."
+    assert judge(row, text, False, norm)["pass"] and not judge(row, without_markdown(text), False, norm)["pass"]
+
+
+@pytest.mark.parametrize(
+    "quote,stands",
+    [
+        ("The Buyer shall pay the price", True),
+        ("the buyer shall pay THE PRICE", True),
+        ("The Buyer shall pay the price,", True),
+        ("[Document: spa, clause 3] The Buyer shall pay", True),
+        ("[Cap. 26, s. 16] (2) The Buyer shall pay", True),
+        ("The Buyer ... on Completion.", True),
+        ("The Buyer … on Completion", True),
+        ("The Buyer ... on Tuesday", False),
+        ("The Buyer may pay the price", False),
+        ("[Document: spa, clause 3]", None),
+        ("...", None),
+    ],
+)
+def test_a_quote_stands_if_each_of_its_parts_is_in_the_files(quote, stands):
+    assert quote_stands(quote, norm("3. The Buyer shall pay the price\non Completion.").lower(), norm) is stands

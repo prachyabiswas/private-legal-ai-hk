@@ -992,6 +992,42 @@ class App:
         with self._lock:
             return sorted(m for m, team in self._closed.items() if user == RISK_PARTNER or PARTNERS.get(user) == team)
 
+    def is_open_to(self, user, matter):
+        with self._lock:
+            return self._may_open(user, matter)
+
+    def withdrawn_matters(self, user):
+        """Those whose records a partner opens. The page empties itself when one more is in this list."""
+        with self._lock:
+            return sorted(m for m in self.gate.withdrawn if user == RISK_PARTNER or self._leads(user, m))
+
+    def overview(self, user):
+        """Lawyers, matters and conflicts, for the risk partner."""
+        with self._lock:
+            if user != RISK_PARTNER:
+                self.audit.append(**self._names(user, None), outcome="denied")
+                raise PermissionError(f"only {RISK_PARTNER} sees the whole firm")
+            people = [
+                {"user": u, "team": team, **dict(zip(("matters", "closed"), self.open_to(u), strict=True))}
+                for u, team in sorted(self.who(user).items(), key=lambda x: (x[1], x[0]))
+            ]
+            return {
+                "people": people,
+                "matters": dict(sorted(self.gate.team_of.items())),
+                "closed_matters": self.closed_matters(user),
+                "conflicts": sorted(sorted(p) for p in self.gate.conflicts),
+                "withdrawn": sorted(self.gate.withdrawn),
+            }
+
+    def close_view(self, token):
+        with self._lock:
+            self._views.pop(token, None)
+
+    def until_withdrawn(self):
+        """Returns when no withdrawal is running."""
+        with self._one_withdrawal:
+            pass
+
     def exported(self, user, matter, r, data):
         """An answer leaves as a file. From then on this program cannot delete it, so the log and the deletion certificate say so."""
         who = {**self._names(user, matter), "of": r["audit_hash"][:24]}

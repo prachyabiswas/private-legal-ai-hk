@@ -117,6 +117,11 @@ def document(matter: str, user: str, told: dict[str, Any]) -> bytes:
         line("Sources", 12.5, bold=True, after=4).paragraph_format.keep_with_next = True
         rows = [[str(n), c["source"], day(c["dated"]), ", ".join(words for words, _ in c["badges"])] for n, c in enumerate(claims, 1)]
         _table(doc, [1.0, 8.0, 2.6, 4.8], ["", "Paper or law", "Dated", "Status"], rows)
+    undated = [f"No full date in: {', '.join(note['undated'])}"] if note and note["undated"] else []
+    if notes := [*undated, *told["warnings"], *told["checks"]]:  # what the page says must not get lost in the file
+        line("Please note", 12.5, bold=True, after=4).paragraph_format.keep_with_next = True
+        for words in notes:
+            line(f"{words}.", 10.5, after=4)
     foot = page.footer.paragraphs[0]
     said = f"Draft for a lawyer to check. Code compared each quote with its source, word for word. Audit record {told['code']}. Page "
     _font(foot.add_run(said), OURS, 8.5, soft=True)

@@ -420,6 +420,12 @@ def compare(app, user, code, file):
 FOLDERS = {"key_dir": "legal-ai-keys", "run_dir": "legal-ai-demo", "backup_dir": "legal-ai-backup"}
 
 
+def port_number(words):
+    if not words.isdigit() or int(words) > 65535:
+        raise argparse.ArgumentTypeError("a port is a number up to 65535")
+    return int(words)
+
+
 def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", default=str(DATASET), help="default: %(default)s")
@@ -446,7 +452,9 @@ def options(argv=None):
         help="the model shortens the long sentences in the table of events of each open matter, one matter after the other. Then the program ends",
     )
     p.add_argument("--web", action="store_true", help="opens the page in the browser. The commands of the terminal work at the same time")
-    p.add_argument("--port", type=int, default=8000, help="of the page. If it is in use, a free one is taken (default: %(default)s)")
+    p.add_argument(
+        "--port", type=port_number, default=8000, help="of the page. If it is in use, a free one is taken (default: %(default)s)"
+    )
     p.add_argument("--no-browser", action="store_true", help="only print the address of the page")
     p.add_argument("--fresh", action="store_true", help="start from zero: first deletes the three default folders above")
     return p.parse_args(argv)
@@ -805,10 +813,12 @@ def in_the_browser(app, a):
         from legal_ai.web import Web
     except ImportError:
         sys.exit('The packages of the page are not installed. Get them with: uv sync --extra web, or pip install ".[web]"')
-    if a.llm == "none":  # so that there is something to interrupt
-        app.generate = lambda *x: time.sleep(WAIT) or quote_only(*x)
+    if a.llm == "none":  # so that there is something to interrupt. /during waits by itself
+        app.generate = lambda *x: time.sleep(0 if quote_only.wait else WAIT) or quote_only(*x)
     web = Web(app, "none" if a.llm == "none" else a.model)
     address = web.start(a.port)
+    if not address.endswith(f":{a.port}/"):
+        print(f"Another program uses port {a.port}, so the page has another one. What is open at the old address is not this page")
     print(f"The page is open at {address} and only on this computer. The commands work here at the same time")
     if not a.no_browser:
         webbrowser.open(address)

@@ -27,6 +27,7 @@ button, input, select, textarea { font: inherit; color: inherit }
 #who button { background: var(--paper); border: 1px solid var(--deep); padding: 4px 14px; border-radius: 4px; cursor: pointer }
 #who button:hover { background: var(--tint) }
 #main { flex: 1; min-height: 0; display: flex }
+#main.wait { opacity: 0 }   /* until the access is checked again */
 
 /* buttons */
 .do { background: linear-gradient(var(--sky-2), var(--sky)); color: var(--ink); border: 1px solid var(--deep); border-radius: 4px; padding: 9px 20px; cursor: pointer; font-weight: 600 }
@@ -46,7 +47,7 @@ button, input, select, textarea { font: inherit; color: inherit }
 
 /* the desk of a lawyer: the answer on the left, the page of the paper on the right */
 .desk { flex: 1; display: grid; grid-template-columns: minmax(440px, 46fr) 54fr; min-height: 0 }
-.desk > section { overflow: auto; padding: 22px 26px 40px }
+.desk > section { overflow: hidden auto; overflow-wrap: anywhere; padding: 22px 26px 40px }   /* a long word of a paper cannot push the page aside */
 #paper { background: #d9e8f5; border-left: 1px solid var(--line) }
 .jobs { display: flex; gap: 4px; flex-wrap: wrap }
 .jobs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 6px 12px; cursor: pointer; color: var(--soft) }

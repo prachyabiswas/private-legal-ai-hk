@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import re
+import socket
 import threading
 import time
 
@@ -12,6 +13,7 @@ from helpers import REPO, Q, honest, until
 from starlette.testclient import TestClient
 
 from legal_ai import web
+from legal_ai.ingest import make_chunks as web_chunks
 from legal_ai.web import Web
 
 HOST = "127.0.0.1:8000"
@@ -239,3 +241,298 @@ def test_the_page_comes_from_this_computer_and_shows_text_only():
         text = p.read_text(encoding="utf-8").replace("http://www.w3.org/2000/svg", "")
         assert not re.search(r"https?://|//cdn|@import|url\(", text), p.name
         assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|localStorage|document\.cookie", text), p.name
+
+
+# ---- holes that a second look found ---------------------------------------------------------------------------------------
+def after(monkeypatch, where, name, change):
+    """`change` runs once, right after this function gave its result: the access ends between two steps."""
+    run, left = getattr(where, name), [change]
+
+    def slow(*a, **k):
+        out = run(*a, **k)
+        if left:
+            left.pop()()
+        return out
+
+    monkeypatch.setattr(where, name, slow)
+
+
+CHANGES = {
+    "move": lambda app: app.move_team("alice", "dr"),
+    "leave": lambda app: app.offboard("alice"),
+    "withdrawal": lambda app: app.revoke("m_acme"),
+    "conflict": lambda app: app.add_conflict("m_acme", "m_new"),
+}
+
+
+@pytest.fixture
+def torn(two):
+    """alice has opened both sides of a conflict that is not found yet."""
+    w = Web(two)
+    w.hosts = {HOST}
+    w.http = TestClient(w.asgi, base_url=f"http://{HOST}")
+    yield w
+    w.close()
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("step", ["source", "answer"])
+def test_the_last_lines_on_their_way_are_held_back(torn, monkeypatch, change, step):
+    alice = Tab(torn, "alice", "m_acme")
+    after(monkeypatch, web, step, lambda: CHANGES[change](torn.app))  # the App has released it, and the browser does not have it yet
+    r = torn.http.post("/api/ask", json={"question": Q}, headers=alice.head())
+    assert json.loads(r.text.splitlines()[-1])["kind"] == "withheld" and '"claims"' not in r.text
+    assert step == "answer" or "litigation" not in r.text and '"sources"' not in r.text
+
+
+def test_a_sign_out_holds_the_last_lines_back(site, monkeypatch):
+    alice = Tab(site, "alice", "m_acme")
+    after(monkeypatch, web, "answer", lambda: alice.post("sign-out"))
+    assert [x["kind"] for x in alice.ask()] == ["sources", "withheld"]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("path", ["matter", "beside", "word", "picture"])
+def test_what_was_made_before_the_access_ended_does_not_leave(torn, monkeypatch, change, path):
+    alice = Tab(torn, "alice", "m_acme")
+    alice.ask()
+    where, name = {"matter": (torn.app, "papers"), "word": (web.word, "document")}.get(path, (torn.app, "paper_of"))
+    after(monkeypatch, where, name, lambda: CHANGES[change](torn.app))
+    r = alice.get("picture/0") if path == "picture" else alice.post(path, matter="m_acme", n=0)
+    assert r.status_code in (401, 403) and "spa" not in r.text and "litigation" not in r.text
+    assert not any(x["outcome"] == "exported" for x in torn.app.audit.records())
+
+
+def test_a_sign_out_during_a_request(site, monkeypatch):
+    alice = Tab(site, "alice", "m_acme")
+    alice.ask()
+    after(monkeypatch, web.word, "document", lambda: alice.post("sign-out"))
+    assert alice.post("word").status_code == 401
+
+
+def test_a_withdrawal_leaves_no_answer_in_the_memory_of_a_forgotten_tab(firm):
+    site = Web(firm)
+    site.start(0)
+    site.http = TestClient(site.asgi, base_url=f"http://{next(iter(site.hosts))}")
+    try:
+        alice, gone = Tab(site, "alice", "m_acme"), Tab(site, "carl", "m_acme")
+        alice.ask()
+        gone.ask()
+        assert sum(bool(s.last) for s in site.sessions.values()) == 2
+        firm.revoke("m_acme")  # typed in the terminal. Neither tab says anything any more
+        until(lambda: not any(s.last for s in site.sessions.values()))
+        firm.offboard("carl")
+        until(lambda: gone.token not in site.sessions)
+    finally:
+        site.close()
+
+
+def test_the_page_of_a_partner_hears_of_a_withdrawal(site, monkeypatch):
+    """An open record shows the question, the answer and the names of papers, so the page has to know when to empty itself."""
+    code = Tab(site, "alice", "m_acme").ask()[-1]["code"]
+    partner, other, risk = Tab(site, "partner.ma"), Tab(site, "partner.dr"), Tab(site, "risk.partner")
+    assert partner.get("session").json()["withdrawn"] == []
+    after(monkeypatch, site.app, "open_sealed", lambda: site.app.revoke("m_acme"))
+    r = partner.post("record", code=code)  # the withdrawal came while the record was being opened
+    assert r.json()["erased"] and not r.json()["sealed"] and Q not in r.text and "spa" not in r.text
+    assert partner.get("session").json()["withdrawn"] == risk.get("session").json()["withdrawn"] == ["m_acme"]
+    assert other.get("session").json()["withdrawn"] == [] and "withdrawn" not in Tab(site, "alice").get("session").json()
+
+
+def test_every_other_door_of_a_partner_and_of_the_risk_partner(site):
+    code = Tab(site, "alice", "m_acme").ask()[-1]["code"]
+    alice, partner, other = Tab(site, "alice", "m_acme"), Tab(site, "partner.ma"), Tab(site, "partner.dr")
+    assert alice.post("records").status_code == 403  # the page has no such room for a lawyer. A refused grant names a matter
+    for tab in (alice, partner, other):
+        assert tab.post("certificate", matter="m_acme").status_code == 403
+    known, unknown = other.post("record", code=code), other.post("record", code="0" * 12)
+    assert (known.status_code, known.text) == (unknown.status_code, unknown.text) == (403, known.text)
+    assert alice.post("record", code=code).status_code == 403
+    r = site.http.post(f"/api/compare/{code}/x.pdf", content=b"broken", headers=alice.head())
+    assert r.status_code == 403  # before any file of a lawyer is read
+
+
+def test_a_closed_matter_looks_like_none_at_all(torn):
+    torn.app.revoke("m_beta")
+    torn.app.add_conflict("m_acme", "m_new")
+    alice, said = Tab(torn, "alice"), set()
+    for matter in ("m_acme", "m_beta", "m_nothing"):
+        r = alice.post("matter", matter=matter)
+        said.add((r.status_code, r.text.replace(matter, "*")))
+    assert len(said) == 1 and next(iter(said))[0] == 403
+
+
+def test_no_other_page_and_no_other_name(site):
+    for head in (
+        {"Host": "localhost:8000"},  # another program can hold this name on ::1, with the same port
+        {"Origin": "http://localhost:8000"},
+        {"Origin": "http://127.0.0.1:9000"},
+        {"Origin": "https://127.0.0.1:8000"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},  # another port of this computer
+    ):
+        for method, path in (("GET", "/api/people"), ("GET", "/app.js"), ("POST", "/api/sign-in"), ("OPTIONS", "/api/sign-in")):
+            r = site.http.request(method, path, headers=head, content=b'{"user": "alice"}')
+            assert r.status_code == 421 and "access-control-allow-origin" not in r.headers, head
+    assert not site.sessions
+    assert site.http.get("/", headers={"Sec-Fetch-Site": "none"}).status_code == 200
+    head = site.http.get("/").headers
+    assert head["cross-origin-resource-policy"] == "same-origin" and head["cross-origin-opener-policy"] == "same-origin"
+    assert "require-trusted-types-for 'script'" in head["content-security-policy"]
+
+
+@pytest.mark.parametrize("taken", ["127.0.0.1", "0.0.0.0"])
+def test_a_port_that_another_program_holds(firm, taken):
+    with socket.socket() as other:
+        other.bind((taken, 0))
+        other.listen()
+        port, site = other.getsockname()[1], Web(firm)
+        try:
+            address = site.start(port)
+            assert next(iter(site.hosts)) in address and (taken != "127.0.0.1" or not address.endswith(f":{port}/"))
+            line = http.client.HTTPConnection(next(iter(site.hosts)), timeout=20)  # our page answers there, and not the other program
+            line.request("GET", "/api/health")
+            assert json.loads(line.getresponse().read()) == {"ok": True}
+            line.close()
+            with pytest.raises(OSError), socket.socket() as thief:  # nobody else gets our port either
+                thief.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                thief.bind(("127.0.0.1", int(address.rstrip("/").rpartition(":")[2])))
+        finally:
+            site.close()
+
+
+def test_a_request_that_is_too_large_or_no_object(site):
+    alice = Tab(site, "alice", "m_acme")
+    for path in ("ask", "matter", "sign-in"):
+        for body, code in ((b"[1]", 400), (b"5", 400), (b"{", 400), (b'{"question": "' + b"x" * 200_000 + b'"}', 413)):
+            assert site.http.post(f"/api/{path}", content=body, headers=alice.head()).status_code == code, (path, body[:9])
+
+
+SECRET = "the settlement figure is nine million"
+
+
+def test_no_error_shows_text_of_a_paper(site, monkeypatch):
+    def broken(*a, **k):
+        raise ValueError(SECRET)
+
+    alice, partner = Tab(site, "alice", "m_acme"), Tab(site, "partner.ma")
+    code = alice.ask()[-1]["code"]
+    monkeypatch.setattr(web.seed, "read_bytes", broken)
+    r = site.http.post(f"/api/compare/{code}/x.pdf", content=b"broken", headers=partner.head())
+    assert r.status_code == 400 and SECRET not in r.text
+    for where, name, path in ((site.app, "paper_of", "beside"), (web.word, "document", "word")):
+        with monkeypatch.context() as m:
+            m.setattr(where, name, broken)
+            r = alice.post(path, n=0)
+            assert r.status_code == 500 and SECRET not in r.text, path
+    with monkeypatch.context() as m:
+        m.setattr(site.app, "paper_of", broken)
+        assert SECRET not in alice.get("picture/0").text
+    for step in ("generate", "retrieve"):
+        with monkeypatch.context() as m:
+            m.setattr(site.app, step, broken)
+            last = alice.ask()[-1]
+            assert last["kind"] == "failed" and SECRET not in str(last), step
+
+
+HOSTILE = (
+    "Clause 5.3: <img src=x onerror=alert(1)><script>alert(1)</script> The Seller\u202e warrants\x0b that no\x00 litigation is pending."
+)
+
+
+def test_a_hostile_paper_changes_neither_the_page_nor_the_word_file(site):
+    docx = pytest.importorskip("docx")
+    app = site.app
+    app.add_matter("m_bad", "ma", web_chunks("m_bad", "letter", HOSTILE))
+    app.grant("alice", "m_bad")
+    app.generate = lambda q, s, style="": {
+        "claims": [{"text": "The Seller\x0b warrants\u202e it.", "source": "S1", "quote": s[0]["parent"][len(s[0]["label"]) :]}]
+    }
+    alice = Tab(site, "alice", "m_bad")
+    r = site.http.post("/api/ask", json={"question": Q}, headers=alice.head())
+    last = json.loads(r.text.splitlines()[-1])
+    seen, saved = alice.post("beside", n=0), alice.post("word")
+    assert last["kind"] == "answer" and seen.status_code == saved.status_code == 200
+    quote = last["claims"][0]["quote"]
+    assert "<script>alert(1)</script>" in quote  # as words. The page puts every word in as text
+    doc = docx.Document(io.BytesIO(saved.content))
+    words = "\n".join(p.text for p in doc.paragraphs)
+    assert quote in words
+    for text in (r.text, seen.text, words, *last["claims"][0].values()):
+        assert not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\u202a-\u202e\u2066-\u2069\ud800-\udfff]", str(text))
+
+
+def test_half_a_character_cannot_break_the_page():
+    assert web.plain({"a": ["x\ud800y", ("\u202e1\x00",)], "n": 5, "中文\n": "中文\t\n"}) == {
+        "a": ["xy", ["1"]],
+        "n": 5,
+        "中文\n": "中文\t\n",
+    }
+
+
+def test_the_word_file_carries_the_warnings(site):
+    docx = pytest.importorskip("docx")
+    alice = Tab(site, "alice", "m_acme")
+    last = alice.ask()[-1]
+    assert any("instruction to the AI" in w for w in last["warnings"])  # one of the papers holds an order to the AI
+    paper = {"standing": "a letter", "author": "neither", "binding": False}
+    assert not any("order" in words for words, _ in web.badges(paper, False, "x"))
+    assert any("order to the AI" in words for words, _ in web.badges({**paper, "flagged": True}, False, "x"))
+    text = "\n".join(p.text for p in docx.Document(io.BytesIO(alice.post("word").content)).paragraphs)
+    assert all(w in text for w in last["warnings"])
+
+
+def test_a_page_belongs_to_its_answer(site, monkeypatch):
+    """The page of an earlier answer that comes late never stands beside the new one."""
+    alice = Tab(site, "alice", "m_acme")
+    alice.ask()
+    session, paper_of = site.sessions[alice.token], site.app.paper_of
+
+    def slow(view, claim):
+        monkeypatch.setattr(site.app, "paper_of", paper_of)
+        site.app.generate = lambda q, s, style="": {
+            "claims": [{"text": "b", "source": "S2", "quote": s[1]["parent"][len(s[1]["label"]) :][:30]}]
+        }
+        slow.new = alice.ask()[-1]
+        return paper_of(view, claim)
+
+    monkeypatch.setattr(site.app, "paper_of", slow)
+    alice.post("beside", n=0)
+    assert session.last and alice.post("beside", n=0).json()["quote"].lower() == slow.new["claims"][0]["quote"].lower()
+
+
+def test_the_terminal_does_not_close_a_page_that_is_open_in_the_browser(site, monkeypatch):
+    alice = Tab(site, "alice", "m_acme")
+    alice.ask()
+    after(monkeypatch, site.app, "paper_of", site.app.close_views)  # /as in the terminal
+    assert alice.post("beside", n=0).status_code == 200
+
+
+def test_the_end_waits_for_a_withdrawal(firm, monkeypatch):
+    site, started, go = Web(firm), threading.Event(), threading.Event()
+    finish = firm._finish
+
+    def slow(*a, **k):
+        started.set()
+        assert go.wait(20)
+        return finish(*a, **k)
+
+    monkeypatch.setattr(firm, "_finish", slow)
+    t = threading.Thread(target=lambda: firm.revoke("m_acme"))
+    t.start()
+    assert started.wait(20)
+    end = threading.Thread(target=site.close)
+    end.start()
+    end.join(0.3)
+    assert end.is_alive()  # /quit in the terminal does not cut it in half
+    go.set()
+    end.join(20)
+    t.join(20)
+    assert not end.is_alive() and "DELETION CERTIFICATE" in firm.certificate("m_acme")
+
+
+def test_the_browser_sends_no_words_away():
+    """Chrome and Edge can send typed words to a spelling service, and a whole page to a translation service."""
+    page = (PAGES / "index.html").read_text(encoding="utf-8")
+    assert re.search(r'<html [^>]*translate="no"', page) and re.search(r'<html [^>]*spellcheck="false"', page)
+    assert 'name="google" content="notranslate"' in page and 'writingsuggestions="false"' in page

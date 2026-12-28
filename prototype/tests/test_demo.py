@@ -3,11 +3,12 @@
 import _thread
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
 import time
-from http.client import IncompleteRead
+from http.client import HTTPConnection, IncompleteRead
 from pathlib import Path
 
 import pytest
@@ -293,3 +294,29 @@ def test_the_help_can_go_into_a_file_that_cannot_show_chinese(tmp_path):
         done = subprocess.run([sys.executable, demo.__file__, "--help"], stdout=f, stderr=subprocess.PIPE, env=env, timeout=120)
     assert done.returncode == 0, done.stderr.decode(errors="replace")[-300:]
     assert "/chronology ??" in path.read_text(encoding="cp1252") and "--fresh" in path.read_text(encoding="cp1252")
+
+
+def test_the_page_and_the_terminal_run_side_by_side(firm, monkeypatch, capsys):
+    opened, seen = [], []
+    monkeypatch.setattr(demo.webbrowser, "open", opened.append)
+
+    def health(address):
+        line = HTTPConnection(address.split("/")[2], timeout=5)
+        line.request("GET", "/api/health")
+        return line.getresponse().status
+
+    def loop(d):
+        d.do("/move alice dr")
+        seen.append(health(opened[-1]))
+
+    monkeypatch.setattr(demo, "loop", loop)
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        demo.in_the_browser(firm, demo.options(["--web", "--port", str(port), "--llm", "none"]))
+    said = capsys.readouterr().out
+    assert seen == [200] and f"Another program uses port {port}" in said and opened[0] in said and "alice is now in dr" in said
+    for wrong in ("70000", "-1", "x"):
+        with pytest.raises(SystemExit):
+            demo.options(["--port", wrong])

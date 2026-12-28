@@ -2,6 +2,7 @@
 // Every word of a paper goes into the page as text, never as HTML, so a hostile paper cannot change the page.
 const $ = (id) => document.getElementById(id), main = $("main");
 let me = null, asking = null, picture = null, timer = null;
+let view = 0;   // goes up with every change of the page, so that a slow reply never lands in a later one, or in the session of another person
 
 function el(tag, props = {}, ...children) {
   const e = document.createElement(tag);
@@ -28,11 +29,13 @@ function say(words, bad = false) {
 
 // ---- talking to the server ----
 const head = (more = {}) => ({ "X-Session": me ? me.token : "", ...more });
-async function call(path, body) {
+async function call(path, body, more = {}) {
   let r;
+  const mine = me;
   try {
-    r = await fetch("/api/" + path, body === undefined ? { headers: head(), cache: "no-store" } : { method: "POST", headers: head({ "Content-Type": "application/json" }), body: JSON.stringify(body) });
-  } catch { end("The connection to the server has ended."); throw new Error(""); }
+    r = await fetch("/api/" + path, body === undefined ? { headers: head(), cache: "no-store", ...more } : { method: "POST", headers: head({ "Content-Type": "application/json" }), body: body instanceof Blob ? body : JSON.stringify(body), ...more });
+  } catch { if (me === mine) end("The connection to the server has ended."); throw new Error(""); }
+  if (me !== mine) throw new Error("");   // a reply to the session before this one
   if (r.status === 401) { end(); throw new Error(""); }
   if (!r.ok) { const x = await r.json().catch(() => ({ why: "the server had an error" })); throw Object.assign(new Error(x.why), x); }
   return r;
@@ -40,25 +43,43 @@ async function call(path, body) {
 const ask = async (path, body) => (await call(path, body)).json();
 const attempt = (run) => async (...args) => { try { return await run(...args); } catch (e) { if (e.message) say(e.message[0].toUpperCase() + e.message.slice(1), true); } };
 
-/** Every two seconds: is the access still there? If not, nothing of the matter stays on the page. */
+/** Every two seconds: is the access still there? If not, or if nobody answers, nothing of the matter stays on the page. */
 async function check() {
-  if (!me) return;
+  if (!me || check.busy) return;
+  const mine = me;
+  check.busy = true;
   try {
-    const x = await ask("session");
-    if (!me) return;
-    [me.matters, me.closed] = [x.matters, x.closed];
-    if (me.matter && !me.matters.includes(me.matter)) shut(me.matter);
-  } catch { /* call() has emptied the page already */ }
+    const x = await (await call("session", undefined, { signal: AbortSignal.timeout(20000) })).json();
+    if (me !== mine) return;
+    if (me.role === "lawyer") {
+      const before = String([me.matters, me.closed]);
+      [me.matters, me.closed] = [x.matters, x.closed];
+      if (me.matter && !me.matters.includes(me.matter)) shut(me.matter);
+      else if (choose.open && before !== String([me.matters, me.closed])) pickMatter();
+    } else {   // an open record holds the question, the answer and the names of papers
+      const gone = x.withdrawn.filter((m) => !me.withdrawn.includes(m));
+      me.withdrawn = x.withdrawn;
+      if (gone.length && me.role === "partner") { again(); say(`${gone.join(", ")} was withdrawn. Nothing of it is on this page any more`); }
+    }
+    check.last = performance.now();
+  } catch { if (me && me === mine) end("The connection to the server has ended."); }
+  finally { check.busy = false; main.classList.remove("wait"); }
 }
 setInterval(check, 2000);
-document.addEventListener("visibilitychange", check);
+document.addEventListener("visibilitychange", () => {   // a browser slows the clock of a hidden tab down, so its page can be old
+  if (me && !document.hidden && performance.now() - (check.last || 0) > 5000) main.classList.add("wait");
+  check();
+});
 window.addEventListener("pageshow", (e) => { if (e.persisted) end(); });
 
 function clear() {
   if (asking) asking.abort();
   if (picture) URL.revokeObjectURL(picture);
   clearInterval(timer);
-  asking = picture = null;
+  asking = picture = beside.now = null;
+  choose.open = false;
+  view++;
+  main.classList.remove("wait");
   main.replaceChildren();
 }
 function end(why = "Your access has ended.") {
@@ -88,12 +109,20 @@ const signIn = attempt(async () => {
   clear();
   $("top").hidden = true;
   document.title = "Private legal assistant";
-  const x = await (await fetch("/api/people", { cache: "no-store" })).json(), teams = [...new Set(x.lawyers.map((p) => p.team))];
+  const mine = view, r = await fetch("/api/people", { cache: "no-store" }).catch(() => null);
+  if (mine !== view) return;
+  if (!r || !r.ok) {
+    main.append(el("div", { class: "ended" }, el("h1", {}, "The server does not answer."), el("p", {}, "Start it again in the terminal. The address of the page can change."), button("Try again", "do", signIn)));
+    return;
+  }
+  const x = await r.json(), teams = [...new Set(x.lawyers.map((p) => p.team))];
   const list = el("select", { "aria-label": "Who is working" },
     teams.map((t) => el("optgroup", { label: t }, x.lawyers.filter((p) => p.team === t).map((p) => el("option", {}, p.user)))),
     el("optgroup", { label: "Partners" }, x.partners.map((p) => el("option", {}, p.user)), el("option", {}, x.risk)));
   const go = attempt(async () => {
-    me = await ask("sign-in", { user: list.value });
+    const x = await ask("sign-in", { user: list.value });
+    if (me || !list.isConnected) return;   // a double click
+    me = x;
     ({ lawyer: choose, partner: partnerRoom, risk: riskRoom })[me.role]();
   });
   list.onkeydown = (e) => { if (e.key === "Enter") go(); };
@@ -104,9 +133,12 @@ const signIn = attempt(async () => {
 });
 async function choose() {
   await check();
-  if (!me) return;
+  if (me) pickMatter();
+}
+function pickMatter() {
   me.matter = null;
   clear();
+  choose.open = true;
   bar(null);
   main.append(el("div", { class: "door" }, el("h1", {}, me.matters.length ? "Which matter?" : "No matter is open to you."),
     el("div", { class: "files" }, me.matters.map((m) => button(m, "", attempt(() => desk(m))))),
@@ -118,7 +150,8 @@ async function choose() {
 // ---- the desk of a lawyer ----
 const JOBS = { "": ["Question", "What is the current indemnity cap?"], risk: ["Risk note", "clause 9.2"], advice: ["Advice note", "Can a contract limit liability for negligence?"], issues: ["Issues", ""], chronology: ["Chronology", ""] };
 async function desk(matter) {
-  const x = await ask("matter", { matter });
+  const mine = view, x = await ask("matter", { matter });
+  if (mine !== view) return;
   me.matter = matter;
   clear();
   bar(matter, me.team);
@@ -164,8 +197,13 @@ async function answer(said, paper, list, question, mine) {
   let rest = "", read = null;
   for (;;) {
     let part;
-    try { part = await reader.read(); } catch { return; }
-    if (part.done || mine.signal.aborted) return;
+    try { part = await reader.read(); } catch { part = { done: true }; }
+    if (mine.signal.aborted) return;
+    if (part.done) {   // the last line never came
+      writing.remove();
+      said.append(box("The answer did not arrive.", "stop"));
+      return check();
+    }
     const lines = (rest + part.value).split("\n");
     rest = lines.pop();
     for (const x of lines.filter(Boolean).map((l) => JSON.parse(l))) {
@@ -186,6 +224,7 @@ async function answer(said, paper, list, question, mine) {
         else if (x.kind === "stopped") said.append(box("Stopped. No answer is shown.", "stop"));
         else if (x.kind === "failed") said.append(box(`${x.why[0].toUpperCase()}${x.why.slice(1)}.`, "stop"));
         else { said.append(box("Your access to this matter has ended. The answer is not shown.", "stop")); await check(); }
+        return;
       }
     }
   }
@@ -240,7 +279,9 @@ async function beside(paper, list, claim, n) {
   if (m) m.scrollIntoView({ block: "center" });
 }
 async function save(x) {
-  const url = URL.createObjectURL(await (await call("word", {})).blob()), a = el("a", { href: url, download: `${me.matter} ${x.note ? x.note.job + " note" : "answer"} ${x.code}.docx` });
+  const mine = view, file = await (await call("word", {})).blob();
+  if (mine !== view) return;
+  const url = URL.createObjectURL(file), a = el("a", { href: url, download: `${me.matter} ${x.note ? x.note.job + " note" : "answer"} ${x.code}.docx` });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   say("Saved. The log says who saved it. This program cannot delete a file that you saved");
@@ -260,7 +301,7 @@ function room(tabs) {
   main.append(el("div", { class: "room" }, el("div", {}, el("div", { class: "tabs", role: "tablist" }, buttons), place)));
   buttons[0].click();
 }
-const again = () => document.querySelector(".tabs [aria-selected=true]").click();
+const again = () => { const tab = document.querySelector(".tabs [aria-selected=true]"); if (tab) tab.click(); };
 const table = (heads, rows) => el("table", {}, el("thead", {}, el("tr", {}, heads.map((h) => el("th", {}, h)))), el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", { class: "wide" }, c))))));
 const field = (name, input) => el("label", {}, name, input);
 const pick = (list, empty) => el("select", {}, empty ? el("option", { value: "" }, empty) : null, list.map((x) => Array.isArray(x) ? el("option", { value: x[0] }, x[1]) : el("option", {}, x)));
@@ -293,9 +334,7 @@ function record(r) {
   file.onchange = attempt(async () => {
     const f = file.files[0];
     if (!f) return;
-    const a = await fetch(`/api/compare/${r.code}/file${f.name.slice(f.name.lastIndexOf("."))}`, { method: "POST", headers: head(), body: f }), x = await a.json();
-    file.value = "";
-    if (!a.ok) throw new Error(x.why);
+    const x = await ask(`compare/${r.code}/file${encodeURIComponent((f.name.match(/\.[a-z]+$/i) || [""])[0])}`, f).finally(() => { file.value = ""; });
     result.replaceChildren(box(x.match ? "This file holds the text that was read then." : "This is not the text that was read then.", x.match ? "" : "stop", el("ul", {}, x.documents.map((d) => el("li", {}, `Document ${d.document}: the same text in ${d.same.join(", ")}${d.different.length ? `, different text in ${d.different.join(", ")}` : ""}`)))));
   });
   return [el("h2", { class: "gap" }, `Record ${r.code}`), el("p", {}, `${at(r.time)}. ${r.user} on ${r.matter}: ${r.outcome.replaceAll("_", " ")}${r.job ? `, ${r.job}` : ""}.`),

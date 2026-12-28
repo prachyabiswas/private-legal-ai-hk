@@ -1,4 +1,5 @@
 """Loads the dataset folder into an App. Used by demo.py and by the dataset's smoke test and benchmark."""
+
 import csv
 import hashlib
 import io
@@ -16,12 +17,12 @@ from .ingest import listed, make_authority_chunks, make_chunks, make_judgment_ch
 
 
 class Read(NamedTuple):
-    text: str           # what a reader can see. Pages of a PDF are separated by a form feed
+    text: str  # what a reader can see. Pages of a PDF are separated by a form feed
     how: str
-    hidden: str = ""    # what a reader cannot see: set aside, never sent to the model
-    unread: str = ""    # what could not be read, for the lawyer: "NOT READ: ..." or "page 2 of 3 NOT READ: ..."
-    scan: tuple = ()    # (line, score) of each line that came from a scan
-    boxes: tuple = ()   # (page, was it made straight, its lines with their places) of each scanned page, for the page beside a quote
+    hidden: str = ""  # what a reader cannot see: set aside, never sent to the model
+    unread: str = ""  # what could not be read, for the lawyer: "NOT READ: ..." or "page 2 of 3 NOT READ: ..."
+    scan: tuple = ()  # (line, score) of each line that came from a scan
+    boxes: tuple = ()  # (page, was it made straight, its lines with their places) of each scanned page, for the page beside a quote
 
 
 def visible(ch):
@@ -36,12 +37,13 @@ def visible(ch):
     return ch["size"] > 2 and not white
 
 
-SCAN = 200          # dots per inch of a scanned page of a PDF, for the OCR
+SCAN = 200  # dots per inch of a scanned page of a PDF, for the OCR
 
 
 def _read_pdf(data):
     """Quarantine for PDFs: visible text and invisible text apart. A page without any visible text is a scan and goes to OCR."""
     import pdfplumber
+
     text, hidden, how, scan, boxes, unread = [], [], set(), (), (), {}
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages, 1):
@@ -49,40 +51,58 @@ def _read_pdf(data):
             hidden.append(page.filter(lambda ch: ch.get("object_type") == "char" and not visible(ch)).extract_text())
             if seen.strip():
                 how.add("pdf text")
-            else:                               # the picture of the page stays in memory: a file could be recovered after a withdrawal
+            else:  # the picture of the page stays in memory: a file could be recovered after a withdrawal
                 r = _ocr(page.to_image(resolution=SCAN).original)
                 seen, scan, boxes = r.text, scan + r.scan, boxes + tuple((n, *b[1:]) for b in r.boxes)
                 how.add(r.how)
                 if r.unread:
                     unread[n] = r.unread
             text.append(seen)
-        some = f"page{'s' * (len(unread) > 1)} {', '.join(map(str, unread))} of {len(pdf.pages)} " if unread and len(unread) < len(pdf.pages) else ""
-    return Read("\n\f".join(text), ", ".join(sorted(how)), "\n".join(h for h in hidden if h.strip()), some + next(iter(unread.values()), ""), scan, boxes)
+        some = (
+            f"page{'s' * (len(unread) > 1)} {', '.join(map(str, unread))} of {len(pdf.pages)} "
+            if unread and len(unread) < len(pdf.pages)
+            else ""
+        )
+    return Read(
+        "\n\f".join(text),
+        ", ".join(sorted(how)),
+        "\n".join(h for h in hidden if h.strip()),
+        some + next(iter(unread.values()), ""),
+        scan,
+        boxes,
+    )
 
 
 def _straighten(image):
     """Remove specks and tilt. Only for a page on which the OCR finds nothing: it reads our other scans better as they are."""
     from PIL import Image, ImageFilter
+
     image = image.convert("L").filter(ImageFilter.MedianFilter(3))
     small = np.asarray(image.resize((max(image.width // 4, 1), max(image.height // 4, 1))), dtype=np.float32)
     ink = Image.fromarray(((small < small.mean() - 35) * 255).astype(np.uint8))
 
-    def contrast(angle):                    # lines of text and gaps between them stand out most when the page is level
+    def contrast(angle):  # lines of text and gaps between them stand out most when the page is level
         rows = np.asarray(ink.rotate(angle), dtype=np.float32).sum(axis=1)
         return float((np.diff(rows) ** 2).sum())
+
     angle = max((a / 4 for a in range(-20, 21)), key=lambda a: (contrast(a), -abs(a)))
     return image.rotate(angle, resample=Image.Resampling.BICUBIC, fillcolor=243) if angle else image
 
 
-WEAK = 0.5      # a line with a lower score is noise. It is left out, and the paper is then marked as uncertain
+WEAK = 0.5  # a line with a lower score is noise. It is left out, and the paper is then marked as uncertain
 
 
 def _lines(image):
     """[(line, score, (left, top, right, bottom))] of a picture. It goes to the OCR in memory, and nothing about it is logged."""
     from rapidocr import RapidOCR
+
     r = RapidOCR(params={"Global.log_level": "critical", "Global.text_score": 0.0})(np.asarray(image.convert("RGB")))
     boxes = r.boxes if r.boxes is not None else ()
-    return [(t, float(s), (*map(float, np.min(b, axis=0)), *map(float, np.max(b, axis=0)))) for t, s, b in zip(r.txts or (), r.scores or (), boxes, strict=False) if any(c.isalnum() for c in t)]
+    return [
+        (t, float(s), (*map(float, np.min(b, axis=0)), *map(float, np.max(b, axis=0))))
+        for t, s, b in zip(r.txts or (), r.scores or (), boxes, strict=False)
+        if any(c.isalnum() for c in t)
+    ]
 
 
 def _ocr(image):
@@ -94,7 +114,13 @@ def _ocr(image):
     except ImportError:
         return Read("", "not read", unread="NOT READ: install rapidocr and onnxruntime")
     text = "\n".join(t for t, s in lines if s >= WEAK)
-    return Read(text, "rapidocr", unread="" if text else "NOT READ: the OCR found no text", scan=tuple(lines) if text else (), boxes=((1, straight, found),) if text else ())
+    return Read(
+        text,
+        "rapidocr",
+        unread="" if text else "NOT READ: the OCR found no text",
+        scan=tuple(lines) if text else (),
+        boxes=((1, straight, found),) if text else (),
+    )
 
 
 def read_doc(path):
@@ -109,6 +135,7 @@ def read_bytes(data, suffix):
     if suffix == ".pdf":
         return _read_pdf(data)
     from PIL import Image
+
     with Image.open(io.BytesIO(data)) as image:
         return _ocr(image)
 
@@ -117,7 +144,7 @@ def read_or_report(path):
     """Like read_doc, but a file that does not open is reported and does not stop the others."""
     try:
         return read_doc(path)
-    except Exception as e:                      # a broken PDF can raise anything. The message could hold text of the paper
+    except Exception as e:  # a broken PDF can raise anything. The message could hold text of the paper
         return Read("", "not read", unread=f"NOT READ: the file does not open ({type(e).__name__})")
 
 
@@ -136,6 +163,7 @@ def reader_version():
 
 class DiskCache:
     """Remembers the embeddings of the public law between runs. The vectors of client files and of questions are never kept."""
+
     def __init__(self, embedder, folder):
         self.inner, self.name, self.folder, self._law = embedder, embedder.name, Path(folder), set()
         self.law_limit = getattr(embedder, "law_limit", None)
@@ -154,8 +182,8 @@ class DiskCache:
         keys = self._keys(texts)
         self._law.update(keys)
         todo = [(k, t) for k, t in dict(zip(keys, texts, strict=False)).items() if k not in self.mem]
-        for i in range(0, len(todo), 500):          # in parts, so that a stop during a long law loses little
-            part = dict(todo[i:i + 500])
+        for i in range(0, len(todo), 500):  # in parts, so that a stop during a long law loses little
+            part = dict(todo[i : i + 500])
             self.mem.update(zip(part, np.asarray(self.inner.encode(list(part.values())), dtype=np.float32), strict=False))
             if len(todo) > 500:
                 self.save()
@@ -178,7 +206,7 @@ class DiskCache:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         part = self.path.with_suffix(".part.npz")
         np.savez(part, **self.mem)
-        os.replace(part, self.path)     # a run stopped while saving keeps the older file
+        os.replace(part, self.path)  # a run stopped while saving keeps the older file
         self._saved = len(self.mem)
 
 
@@ -196,6 +224,7 @@ def closed_reader(syn):
     def read(matter):
         c = listed[matter]
         return c["parties"], [read_doc(syn / "closed" / matter / n["file"]).text for n in c["notes"]]
+
     return listed, read
 
 
@@ -231,8 +260,17 @@ def load_core(app, dataset, say=lambda *_: None):
             if doc.unread:
                 unread.append({"doc": name, "unread": doc.unread, "superseded": old, **listed(r)})
             if doc.how not in ("text", "pdf text") or doc.hidden or doc.unread:
-                scans.append({"file": p.name, "read_with": doc.unread or doc.how, "characters": len(doc.text.strip()), "invisible_characters_set_aside": len(doc.hidden)})
-            chunks += make_chunks(matter, name, doc.text, superseded=old, doc_title=p.stem, flagged=bool(doc.hidden), paper=r, scan=doc.scan)
+                scans.append(
+                    {
+                        "file": p.name,
+                        "read_with": doc.unread or doc.how,
+                        "characters": len(doc.text.strip()),
+                        "invisible_characters_set_aside": len(doc.hidden),
+                    }
+                )
+            chunks += make_chunks(
+                matter, name, doc.text, superseded=old, doc_title=p.stem, flagged=bool(doc.hidden), paper=r, scan=doc.scan
+            )
         app.add_matter(matter, team, chunks, made, unread, known)
         say(f"  matter: {matter}")
     styles, conflicts = syn / "closed_matter_styles.json", list(cfg["conflicts"])
@@ -243,7 +281,7 @@ def load_core(app, dataset, say=lambda *_: None):
             conflicts += [[matter, other] for other in c["conflicts_with"]]
         except Withdrawn as e:
             say(f"  REFUSED: {e}")
-        except ValueError as e:                 # the other matters still open. The next start tries it again
+        except ValueError as e:  # the other matters still open. The next start tries it again
             say(f"  NOT READ: {matter}: {e}")
     for s in json.loads(styles.read_text(encoding="utf-8")) if styles.exists() else []:
         conflicts += [[s["matter"], other] for other in s.get("conflicts_with", [])]
@@ -252,7 +290,7 @@ def load_core(app, dataset, say=lambda *_: None):
             if not app.holds(s["matter"], made, "style"):
                 app.add_style(s["matter"], s["team"], s["note"], s["approved_by"], made)
         except Withdrawn as e:
-            if s["matter"] not in closed:       # or it was said above
+            if s["matter"] not in closed:  # or it was said above
                 say(f"  REFUSED: {e}")
     app.seed_access("core", cfg["users"], conflicts)
     app.approve_first_packs()
@@ -266,7 +304,20 @@ def load_scale(app, dataset, say=lambda *_: None):
     for r in csv.DictReader((sc / "scale_matters.csv").open(encoding="utf-8")):
         files.setdefault(r["matter"], []).append(r["cuad_file"])
     for matter, team in users["matters"].items():
-        app.add_matter(matter, team, [c for f in files[matter] for c in make_chunks(
-            matter, Path(f).stem, read_doc(root / "real" / "cuad_contracts" / f).text, doc_title=Path(f).stem, paper={"author": "neither"})])
+        app.add_matter(
+            matter,
+            team,
+            [
+                c
+                for f in files[matter]
+                for c in make_chunks(
+                    matter,
+                    Path(f).stem,
+                    read_doc(root / "real" / "cuad_contracts" / f).text,
+                    doc_title=Path(f).stem,
+                    paper={"author": "neither"},
+                )
+            ],
+        )
         say(f"  scale matter: {matter}")
     app.seed_access("scale", users["users"])

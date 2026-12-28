@@ -1,9 +1,10 @@
 """Access gate. Checked before AND after every request, never cached in a session, so changes apply at once (R2).
 In the running system change access through the functions of App (grant, move_team, offboard, add_conflict, decide, revoke): they also lock, save and log."""
+
 import unicodedata
 
-PARTNERS = {"partner.ma": "ma", "partner.dr": "dr", "partner.emp": "emp", "partner.ip": "ip"}     # each opens the audit records of one team
-RISK_PARTNER = "risk.partner"           # decides on conflicts and opens every audit record. No role asks questions on a matter
+PARTNERS = {"partner.ma": "ma", "partner.dr": "dr", "partner.emp": "emp", "partner.ip": "ip"}  # each opens the audit records of one team
+RISK_PARTNER = "risk.partner"  # decides on conflicts and opens every audit record. No role asks questions on a matter
 
 
 class Withdrawn(PermissionError):
@@ -17,12 +18,12 @@ def number(matter):
 
 class Gate:
     def __init__(self):
-        self.users = {}         # user -> {"team": str, "matters": set}
-        self.team_of = {}       # matter -> team
+        self.users = {}  # user -> {"team": str, "matters": set}
+        self.team_of = {}  # matter -> team
         self.conflicts = set()  # frozenset({matterA, matterB})
-        self.history = {}       # user -> every matter ever opened to them. It outlives the matter and the team
-        self.decisions = {}     # user -> {conflict: the matter that risk.partner gave back}
-        self.withdrawn = {}     # matter -> its line in the withdrawn list. Such a matter never comes back
+        self.history = {}  # user -> every matter ever opened to them. It outlives the matter and the team
+        self.decisions = {}  # user -> {conflict: the matter that risk.partner gave back}
+        self.withdrawn = {}  # matter -> its line in the withdrawn list. Such a matter never comes back
 
     def refuse_withdrawn(self, matter):
         for m in self.withdrawn:
@@ -35,13 +36,23 @@ class Gate:
         count, so both go into its line of the withdrawn list. Nothing else names that matter."""
         gone, pairs = self.withdrawn, [sorted(p) for p in self.conflicts]
         decided = sorted([u, *sorted(p), chosen] for u, d in self.decisions.items() for p, chosen in d.items())
-        lines = {m: {**w, "opened_by": sorted(u for u, seen in self.history.items() if m in seen),
-                     "conflicts_with": sorted({o for p in pairs if m in p for o in p if o not in gone}),
-                     "decisions": [d for d in decided if set(d[1:3]) & gone.keys() == {m}]} for m, w in gone.items()}
-        return {"users": {u: {"team": d["team"], "matters": sorted(d["matters"])} for u, d in self.users.items()},
-                "team_of": self.team_of, "history": {u: sorted(seen - gone.keys()) for u, seen in self.history.items()},
-                "conflicts": sorted(p for p in pairs if not gone.keys() & set(p)),
-                "decisions": [d for d in decided if not gone.keys() & set(d[1:3])], "withdrawn": lines}
+        lines = {
+            m: {
+                **w,
+                "opened_by": sorted(u for u, seen in self.history.items() if m in seen),
+                "conflicts_with": sorted({o for p in pairs if m in p for o in p if o not in gone}),
+                "decisions": [d for d in decided if set(d[1:3]) & gone.keys() == {m}],
+            }
+            for m, w in gone.items()
+        }
+        return {
+            "users": {u: {"team": d["team"], "matters": sorted(d["matters"])} for u, d in self.users.items()},
+            "team_of": self.team_of,
+            "history": {u: sorted(seen - gone.keys()) for u, seen in self.history.items()},
+            "conflicts": sorted(p for p in pairs if not gone.keys() & set(p)),
+            "decisions": [d for d in decided if not gone.keys() & set(d[1:3])],
+            "withdrawn": lines,
+        }
 
     def load(self, state):
         self.users = {u: {"team": d["team"], "matters": set(d["matters"])} for u, d in state["users"].items()}

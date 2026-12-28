@@ -1,11 +1,31 @@
 """Splits an ordinance file from real/authority into its sections, schedule paragraphs and headings."""
+
 import re
 
 SEC_HEAD_RE = re.compile(r"^(\d+[A-Z]*)\.\s+(\S.*)$")
 ART_HEAD_RE = re.compile(r"^(?:Article (\d+[A-Z]*)\.|第(\d+[A-Z]*)條\.)")
-_UNITS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh",
-          "Twelfth", "Thirteenth", "Fourteenth", "Fifteenth", "Sixteenth", "Seventeenth", "Eighteenth", "Nineteenth",
-          "Twentieth"]
+_UNITS = [
+    "First",
+    "Second",
+    "Third",
+    "Fourth",
+    "Fifth",
+    "Sixth",
+    "Seventh",
+    "Eighth",
+    "Ninth",
+    "Tenth",
+    "Eleventh",
+    "Twelfth",
+    "Thirteenth",
+    "Fourteenth",
+    "Fifteenth",
+    "Sixteenth",
+    "Seventeenth",
+    "Eighteenth",
+    "Nineteenth",
+    "Twentieth",
+]
 ORDINALS = {w: str(i) for i, w in enumerate(_UNITS, 1)} | {f"Twenty-{w.lower()}": str(20 + i) for i, w in enumerate(_UNITS[:9], 1)}
 SCHED_HEAD_RE = re.compile(rf"^(?:Schedule\s*(\d*[A-Z]*)|({'|'.join(ORDINALS)}) Schedule|附表\s*(\d+[A-Z]*))(?=\s|\[|\(|$)")
 PART_HEAD_RE = re.compile(r"^(?:Part\s+([0-9IVXLC]+[A-Z]*)|第\s*([0-9IVXLC]+[A-Z]*)\s*部)(?=\s|$)")
@@ -30,7 +50,7 @@ def split_law(lines):
         line = raw.strip()
         if not line:
             continue
-        head = i == 0 or not lines[i - 1].strip()       # headings always follow a blank line
+        head = i == 0 or not lines[i - 1].strip()  # headings always follow a blank line
         alone = i + 1 >= len(lines) or not lines[i + 1].strip()
         sc, pt = (SCHED_HEAD_RE.match(line), PART_HEAD_RE.match(line)) if head else (None, None)
         if sc:
@@ -53,15 +73,16 @@ def split_law(lines):
         art = ART_HEAD_RE.match(line) if head and sched is not None else None
         if sec or art:
             close()
-            label = where(f"art. {art.group(1) or art.group(2)}" if art else
-                          f"para. {sec.group(1)}" if sched is not None else f"s. {sec.group(1)}")
+            label = where(
+                f"art. {art.group(1) or art.group(2)}" if art else f"para. {sec.group(1)}" if sched is not None else f"s. {sec.group(1)}"
+            )
             buf, pending = pending + [line], []
             continue
         if head and alone and (DIV_HEAD_RE.match(line) or (len(line) < 120 and line[-1] not in ".;:。；：)）")):
-            close()                                      # a heading that belongs to what follows
+            close()  # a heading that belongs to what follows
             pending.append(line)
             continue
-        if pending and not buf:                          # text straight after a heading, with no number of its own
+        if pending and not buf:  # text straight after a heading, with no number of its own
             buf, pending = pending, []
         buf.append(line)
     buf = pending + buf if not buf else buf

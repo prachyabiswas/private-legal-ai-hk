@@ -3,6 +3,7 @@
 Each record has a number, the hash of the record before it, and a signature made with a key from the key folder. The number and
 the hash of the last record are kept in the key folder too. So the log cannot be cut, rewritten or deleted without being noticed
 by anyone who does not also control the key folder. The numbers go on after a cut, so the gap stays in the log for good."""
+
 import hashlib
 import json
 import os
@@ -32,20 +33,36 @@ class Audit:
         good, missing, changed = self._look(end["number"] if end else None)
         newest = max(good, default=0)
         if not end and good:
-            self.notes.append(f"this log is new in this place: a copy, such as a backup that was moved. It has {len(good)} records, the last one from "
-                              f"{_day(good[newest])}. If any came after that, it cannot be checked here. The log it was copied from is not touched")
+            self.notes.append(
+                f"this log is new in this place: a copy, such as a backup that was moved. It has {len(good)} records, the last one from "
+                f"{_day(good[newest])}. If any came after that, it cannot be checked here. The log it was copied from is not touched"
+            )
         elif end and end.get("backup"):
-            self.notes.append(f"this is the log of a backup made on {_day(end['backup'])}, with {len(good)} records. New records go into this copy, and the main log is not touched")
+            self.notes.append(
+                f"this is the log of a backup made on {_day(end['backup'])}, with {len(good)} records. New records go into this copy, and the main log is not touched"
+            )
         if end and newest > end["number"]:
-            self.notes.append("the program had stopped after it wrote a record and before it saved the number of that record. The record is complete and stays")
+            self.notes.append(
+                "the program had stopped after it wrote a record and before it saved the number of that record. The record is complete and stays"
+            )
         if end and end["number"] in good and good[end["number"]]["hash"] != end["hash"]:
-            changed = max(changed, 1)           # a real log, but not the one that was here
+            changed = max(changed, 1)  # a real log, but not the one that was here
         self.damage = (end or {}).get("damage")
-        self.number, self.last = (newest, good[newest]["hash"]) if good and (not end or newest > end["number"]) else (end["number"], end["hash"]) if end else (0, START)
+        self.number, self.last = (
+            (newest, good[newest]["hash"])
+            if good and (not end or newest > end["number"])
+            else (end["number"], end["hash"])
+            if end
+            else (0, START)
+        )
         self._save_end()
         old = self.damage or {"missing": 0, "changed": 0}
         if missing > old["missing"] or changed > old["changed"]:
-            self.damage = {"missing": max(missing, old["missing"]), "changed": max(changed, old["changed"]), "since": old.get("since", time.time())}
+            self.damage = {
+                "missing": max(missing, old["missing"]),
+                "changed": max(changed, old["changed"]),
+                "since": old.get("since", time.time()),
+            }
             self.append(user="system", matter=None, outcome="log_damaged", missing=self.damage["missing"], changed=self.damage["changed"])
 
     # ---- reading ------------------------------------------------------------------------------------------------
@@ -58,19 +75,21 @@ class Audit:
     def _parse(line):
         try:
             rec = json.loads(line)
-        except ValueError:                      # also bytes that are no text
+        except ValueError:  # also bytes that are no text
             return None
         return rec if isinstance(rec, dict) else None
 
     def _mend_last_line(self):
         rest = self._lines()[1]
-        if self._parse(rest):                   # only its line break is missing
+        if self._parse(rest):  # only its line break is missing
             with self.path.open("ab") as f:
                 f.write(b"\n")
         elif rest:
             with self.path.open("r+b") as f:
                 f.truncate(self.path.stat().st_size - len(rest))
-            self.notes.append("the program had stopped in the middle of a record, such as in a power cut. That half line was never a complete record and is removed")
+            self.notes.append(
+                "the program had stopped in the middle of a record, such as in a power cut. That half line was never a complete record and is removed"
+            )
 
     def signed(self, rec):
         return bool(rec) and rec.get("hash") == _hash(rec) and rec.get("sig") == self.keys.fingerprint("log record", rec["hash"])
@@ -79,7 +98,11 @@ class Audit:
         """({number: record}, how many are missing, how many were changed). `number` is the last one that must be there."""
         good, changed, before = {}, 0, None
         for rec in map(self._parse, self._lines()[0]):
-            if not self.signed(rec) or before and (rec["n"] <= before["n"] or rec["n"] == before["n"] + 1 and rec["prev"] != before["hash"]):
+            if (
+                not self.signed(rec)
+                or before
+                and (rec["n"] <= before["n"] or rec["n"] == before["n"] + 1 and rec["prev"] != before["hash"])
+            ):
                 changed += 1
             else:
                 good[rec["n"]] = before = rec
@@ -101,9 +124,18 @@ class Audit:
         _, missing, changed = self._look(self.number)
         was = self.damage or {"missing": 0, "changed": 0, "since": time.time()}
         missing, changed = max(missing, was["missing"]), max(changed, was["changed"])
+
         def many(n, what):
-            return f"{n} record{' is' if n == 1 else 's are'} missing" if what == "missing" else f"{n} record{' was' if n == 1 else 's were'} changed or moved"
-        said = " and ".join(many(n, what) for n, what in ((missing, "missing"), (changed, "changed")) if n) or "it does not end with the last record that was written"
+            return (
+                f"{n} record{' is' if n == 1 else 's are'} missing"
+                if what == "missing"
+                else f"{n} record{' was' if n == 1 else 's were'} changed or moved"
+            )
+
+        said = (
+            " and ".join(many(n, what) for n, what in ((missing, "missing"), (changed, "changed")) if n)
+            or "it does not end with the last record that was written"
+        )
         return f"the audit log was changed from outside: {said}. First noticed on {_day(was['since'])}. This warning stays"
 
     # ---- writing ------------------------------------------------------------------------------------------------
@@ -123,8 +155,10 @@ class Audit:
                 with self.path.open("ab") as f:
                     f.write(json.dumps(rec, ensure_ascii=False).encode() + b"\n")
                     f.flush()
-                    os.fsync(f.fileno())        # first the record, then its number. After a power cut there is one record too many, never one too few
-            except OSError:                     # the disk is full: no half line stays
+                    os.fsync(
+                        f.fileno()
+                    )  # first the record, then its number. After a power cut there is one record too many, never one too few
+            except OSError:  # the disk is full: no half line stays
                 with self.path.open("r+b") as f:
                     f.truncate(size)
                 raise
@@ -140,7 +174,13 @@ class Audit:
             raise KeyError(f"{len(found)} audit records match {record_hash!r}")
         r = found[0]
         gone = [x["ts"] for x in recs if x.get("outcome") == "revoked" and x.get("matter") == r.get("matter") and x["ts"] >= r["ts"]]
-        return {**r, "record_valid": self.signed(r), "chain_valid": self.verify(), "matter_revoked": bool(gone), "matter_revoked_ts": gone[0] if gone else None}
+        return {
+            **r,
+            "record_valid": self.signed(r),
+            "chain_valid": self.verify(),
+            "matter_revoked": bool(gone),
+            "matter_revoked_ts": gone[0] if gone else None,
+        }
 
 
 def _day(t):

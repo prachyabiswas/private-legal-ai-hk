@@ -3,6 +3,7 @@
 Each matter has its own key. All those keys are in one file of the run folder, locked with the master key, which is only in the
 key folder. A withdrawal makes a new master key, locks the other keys with it and destroys the old one, so a copy of the run
 folder from before the withdrawal opens nothing any more."""
+
 import base64
 import hashlib
 import hmac
@@ -46,7 +47,9 @@ def safe_folders(run, keys):
     """Both folders, or an error. A copy of the run folder must never hold the keys."""
     run, keys = safe_folder(run, "run folder", "legal-ai-demo"), safe_folder(keys, "key folder", "legal-ai-keys")
     if not apart(run, keys):
-        raise UnsafeFolder(f"the run folder and the key folder must be apart, such as {Path.home() / 'legal-ai-demo'} and {Path.home() / 'legal-ai-keys'}")
+        raise UnsafeFolder(
+            f"the run folder and the key folder must be apart, such as {Path.home() / 'legal-ai-demo'} and {Path.home() / 'legal-ai-keys'}"
+        )
     return run, keys
 
 
@@ -62,10 +65,10 @@ def write_whole(path, data):
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
-    for wait in (.05, .1, .2, .4, 0):
+    for wait in (0.05, 0.1, 0.2, 0.4, 0):
         try:
             return os.replace(part, path)
-        except PermissionError:                 # on Windows a virus scanner can hold a file for a moment
+        except PermissionError:  # on Windows a virus scanner can hold a file for a moment
             if not wait:
                 raise
             time.sleep(wait)
@@ -91,17 +94,19 @@ class KeyFolder:
         self.folder, self.file = Path(folder), Path(folder) / "access.json"
         self.folder.mkdir(parents=True, exist_ok=True)
         self._lock = (self.folder / "in-use").open("a+b")
-        try:                                    # a second program would save its older list over this one
+        try:  # a second program would save its older list over this one
             if os.name == "nt":
                 import msvcrt
+
                 msvcrt.locking(self._lock.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
+
                 fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self._lock.close()
             raise FolderInUse(f"another program is using the key folder {self.folder}. Close it first") from None
-        secret = self.folder / "fingerprint.key"    # stays after a withdrawal, so that the firm can still compare its own file
+        secret = self.folder / "fingerprint.key"  # stays after a withdrawal, so that the firm can still compare its own file
         if not secret.exists():
             write_whole(secret, secrets.token_bytes(32))
         self._secret = secret.read_bytes()
@@ -135,7 +140,7 @@ class KeyFolder:
         for p in sorted(self.folder.glob("master-*.key")):
             try:
                 out[p] = Fernet(p.read_bytes())
-            except ValueError:                  # it was being destroyed
+            except ValueError:  # it was being destroyed
                 pass
         return out
 
@@ -146,7 +151,7 @@ class KeyFolder:
 
     def destroy_masters(self, but):
         for p in [p for p in self.folder.glob("master-*.key") if p != but]:
-            with p.open("r+b") as f:            # best effort; SSD wear-levelling is why keys belong on their own device
+            with p.open("r+b") as f:  # best effort; SSD wear-levelling is why keys belong on their own device
                 f.write(b"\0" * p.stat().st_size)
                 f.flush()
                 os.fsync(f.fileno())
@@ -164,8 +169,10 @@ class MatterStore:
         if self.ring.exists():
             self.master = next((p for p, f in masters.items() if self._opens(f)), None)
             if not self.master:
-                raise OldBackup(f"nothing in {self.root} can be opened. It is from before the last withdrawal, or it belongs to another key folder. "
-                                "Use the backup that was made after that withdrawal, or a new folder")
+                raise OldBackup(
+                    f"nothing in {self.root} can be opened. It is from before the last withdrawal, or it belongs to another key folder. "
+                    "Use the backup that was made after that withdrawal, or a new folder"
+                )
         else:
             self.master = next(iter(masters), None) or key_folder.new_master()
         self.data.mkdir(parents=True, exist_ok=True)
@@ -210,8 +217,9 @@ class MatterStore:
     def save(self, matter, chunks, vecs, part="", **more):
         """`part` keeps the style note apart from the papers. `more` is saved with them, such as what they were made from."""
         vecs = np.asarray(vecs, dtype=np.float32)
-        blob = json.dumps({"chunks": chunks, "shape": vecs.shape, "vecs": base64.b64encode(vecs.tobytes()).decode(), **more},
-                          ensure_ascii=False).encode()
+        blob = json.dumps(
+            {"chunks": chunks, "shape": vecs.shape, "vecs": base64.b64encode(vecs.tobytes()).decode(), **more}, ensure_ascii=False
+        ).encode()
         write_whole(self._file(matter, part), self._fernet(matter).encrypt(blob))
 
     def load(self, matter, part=""):
@@ -232,7 +240,7 @@ class MatterStore:
         number = secrets.token_hex(8)
         token = self._fernet(matter).encrypt(json.dumps({"id": number, **what}, ensure_ascii=False).encode())
         with self._file(matter, "asked").open("ab") as f:
-            f.write(b"\n" + token + b"\n")          # the first line break ends a line that was cut off by a stop
+            f.write(b"\n" + token + b"\n")  # the first line break ends a line that was cut off by a stop
         return number
 
     def sealed(self, matter):
@@ -241,7 +249,7 @@ class MatterStore:
         for line in path.read_bytes().split() if path.exists() else []:
             try:
                 out.append(json.loads(f.decrypt(line)))
-            except InvalidToken:                    # cut off by a stop
+            except InvalidToken:  # cut off by a stop
                 pass
         return out
 

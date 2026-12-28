@@ -3,6 +3,7 @@ Run once after cloning or unzipping: python3 tools/setup_timestamps.py
 
 The dates come from the column file_metadata_date in synthetic/manifest.csv.
 """
+
 import csv
 import os
 from datetime import datetime, timezone

@@ -4,6 +4,7 @@ Every output file includes the mandatory DATA.GOV.HK attribution and "not offici
 Usage:
   python3 tools/parse_hkel.py --zip hkel_download/hkel_c_leg_cap_1_cap_300_en.zip --caps 71 57 26 --out real/authority
 """
+
 import argparse
 import re
 import xml.etree.ElementTree as ET
@@ -31,11 +32,33 @@ def clean_ws(text: str) -> str:
 
 
 PARSER_TAG = "PARSER: v2 (every character of the XML body is kept; checked at parse time)"
-MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
-          "September", "October", "November", "December"]
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 # Elements whose text stays on the current line. Every other element starts a new line.
-INLINE = {"ref", "term", "inline", "b", "i", "u", "em", "strong", "sup", "sub", "span", "marker", "fillIn",
-          "num", "heading", "content", "leadIn", "text", "sourceNote", "br", "td", "th", "a"}
+INLINE = {
+    "ref",
+    "term",
+    "inline",
+    "b",
+    "i",
+    "u",
+    "em",
+    "strong",
+    "sup",
+    "sub",
+    "span",
+    "marker",
+    "fillIn",
+    "num",
+    "heading",
+    "content",
+    "leadIn",
+    "text",
+    "sourceNote",
+    "br",
+    "td",
+    "th",
+    "a",
+}
 SPACED = {"part", "division", "subdivision", "section", "schedule", "crossHeading"}  # blank line before
 CJK = "\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"
 
@@ -112,8 +135,9 @@ def parse_hkel_xml(xml_bytes: bytes) -> tuple[dict, str]:
     body = body_lines(main)
     want, got = squeeze("".join(main.itertext())), squeeze("".join(body))
     if want != got:
-        raise ValueError(f"{meta.get('identifier', '?')}: text lost or reordered while parsing "
-                         f"({len(want)} characters in the XML, {len(got)} written)")
+        raise ValueError(
+            f"{meta.get('identifier', '?')}: text lost or reordered while parsing ({len(want)} characters in the XML, {len(got)} written)"
+        )
 
     lang = meta.get("language", "en")
     header = [
@@ -145,14 +169,16 @@ def extract_caps_from_zip(zip_path: Path, caps: list[str], out_dir: Path) -> lis
                     meta, txt = parse_hkel_xml(zf.read(name))
                     out_file = out_dir / f"cap{cap}_{lang}.txt"
                     out_file.write_text(txt, encoding="utf-8")
-                    extracted.append({
-                        "file": out_file.name,
-                        "cap": f"Cap. {cap}",
-                        "lang": lang,
-                        "version_date": meta.get("date", ""),
-                        "chars": len(txt),
-                        "zip": zip_path.name,
-                    })
+                    extracted.append(
+                        {
+                            "file": out_file.name,
+                            "cap": f"Cap. {cap}",
+                            "lang": lang,
+                            "version_date": meta.get("date", ""),
+                            "chars": len(txt),
+                            "zip": zip_path.name,
+                        }
+                    )
     return extracted
 
 

@@ -116,9 +116,7 @@ def _degrade(image: Image.Image, rng: np.random.RandomState, style: ScanStyle, d
         pixels[y : y + 2, x : x + 2] = 70
 
     buffer = io.BytesIO()
-    Image.fromarray(np.clip(pixels, 0, 255).astype(np.uint8)).save(
-        buffer, "JPEG", quality=style.jpeg_quality, dpi=(style.dpi, style.dpi)
-    )
+    Image.fromarray(np.clip(pixels, 0, 255).astype(np.uint8)).save(buffer, "JPEG", quality=style.jpeg_quality, dpi=(style.dpi, style.dpi))
     return buffer.getvalue()
 
 

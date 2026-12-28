@@ -17,6 +17,7 @@ It starts its own Ollama server, so an Ollama that is already open is not touche
 processor. After a stop, the same command goes on where it was. For a new measurement use a new --run-dir.
 Results: summary.md in --run-dir.
 """
+
 import argparse
 import ctypes
 import json
@@ -42,7 +43,7 @@ from legal_ai.llm import NUM_CTX, SCHEMA, PromptTooLong, build_messages, chat, p
 MODELS = ["qwen3.5:4b", "qwen3.5:2b", "qwen2.5:7b-instruct"]
 EMBEDDER = "BAAI/bge-m3"
 PARALLEL, PORT, CLOSE = 6, 11435, 2
-BROKEN = (OSError, HTTPException, ValueError)       # what a dropped connection looks like. ValueError: half a line of JSON
+BROKEN = (OSError, HTTPException, ValueError)  # what a dropped connection looks like. ValueError: half a line of JSON
 HOST = f"http://127.0.0.1:{PORT}"
 SIMPLIFIED = set("们这来对时会国说为产务该约赔责证书买卖额违条让与从义应项据权")
 CLAUSE = {"parent": "9.2 Indemnity cap. The Sellers' total liability under the indemnities is capped at HK$41,250,000."}
@@ -81,27 +82,40 @@ def wait_until(up, seconds):
 
 class Server:
     """Our own Ollama, one per model, so that every model starts with an empty graphics card."""
+
     def __init__(self, exe, models_dir, run_dir):
         self.exe, self.models_dir, self.pid_file, self.log = exe, models_dir, run_dir / "ollama.pid", run_dir / "logs" / "ollama.log"
 
     def _kill(self, pid, ours=False):
-        if os.name == "nt":                         # with its children, and only if this number still belongs to Ollama
-            name = '"ollama' if ours else subprocess.run(["tasklist", "/FO", "CSV", "/NH", "/FI", f"PID eq {pid}"], capture_output=True, text=True, errors="replace").stdout
+        if os.name == "nt":  # with its children, and only if this number still belongs to Ollama
+            name = (
+                '"ollama'
+                if ours
+                else subprocess.run(
+                    ["tasklist", "/FO", "CSV", "/NH", "/FI", f"PID eq {pid}"], capture_output=True, text=True, errors="replace"
+                ).stdout
+            )
             if name.lower().lstrip().startswith('"ollama'):
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
         else:
             subprocess.run(["kill", str(pid)], capture_output=True)
 
     def __enter__(self):
-        if answers() and self.pid_file.exists():    # left over from a run whose window was closed
+        if answers() and self.pid_file.exists():  # left over from a run whose window was closed
             self._kill(self.pid_file.read_text())
             wait_until(False, 20)
         if answers():
             sys.exit(f"Something else already answers at {HOST}. Close it and start again.")
-        env = {**os.environ, "OLLAMA_HOST": f"127.0.0.1:{PORT}", "OLLAMA_MODELS": str(self.models_dir / "ollama"),
-               "OLLAMA_CONTEXT_LENGTH": str(NUM_CTX), "OLLAMA_NUM_PARALLEL": str(PARALLEL), "OLLAMA_MAX_LOADED_MODELS": "1",
-               "OLLAMA_KEEP_ALIVE": "30m",
-               "OLLAMA_NOPRUNE": "1"}               # or Ollama deletes unfinished downloads older than an hour at each start
+        env = {
+            **os.environ,
+            "OLLAMA_HOST": f"127.0.0.1:{PORT}",
+            "OLLAMA_MODELS": str(self.models_dir / "ollama"),
+            "OLLAMA_CONTEXT_LENGTH": str(NUM_CTX),
+            "OLLAMA_NUM_PARALLEL": str(PARALLEL),
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_KEEP_ALIVE": "30m",
+            "OLLAMA_NOPRUNE": "1",
+        }  # or Ollama deletes unfinished downloads older than an hour at each start
         with self.log.open("a", encoding="utf-8") as log:
             self.process = subprocess.Popen([self.exe, "serve"], env=env, stdout=log, stderr=log)
         self.pid_file.write_text(str(self.process.pid))
@@ -120,6 +134,7 @@ class Server:
 class PretendServer:
     """For --dry-run: the first model is right and slow, the second is right and fast but does not fit on the graphics card,
     the third gives no JSON. So the first one must win. The third is on the disk already. The first download fails twice."""
+
     disk, drops, loaded = {MODELS[2]}, ["error", "cut"], set()
 
     def __init__(self, *_):
@@ -133,22 +148,32 @@ class PretendServer:
                 self.wfile.write(json.dumps(body).encode() + b"\n")
 
             def do_GET(self):
-                self.reply({"version": "pretended", "models": [{"name": m, "size": 1000, "size_vram": 999 if m == MODELS[1] else 1000} for m in MODELS
-                                                                     if m in (PretendServer.loaded if self.path == "/api/ps" else PretendServer.disk)]})
+                self.reply(
+                    {
+                        "version": "pretended",
+                        "models": [
+                            {"name": m, "size": 1000, "size_vram": 999 if m == MODELS[1] else 1000}
+                            for m in MODELS
+                            if m in (PretendServer.loaded if self.path == "/api/ps" else PretendServer.disk)
+                        ],
+                    }
+                )
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/api/pull":
-                    self.reply({"status": "pulling pretended", "digest": "sha256:pretended", "total": 3 * 10 ** 9, "completed": 10 ** 9})
+                    self.reply({"status": "pulling pretended", "digest": "sha256:pretended", "total": 3 * 10**9, "completed": 10**9})
                     drop = PretendServer.drops.pop(0) if PretendServer.drops else None
                     if not drop:
                         PretendServer.disk.add(body["model"])
                     if drop != "cut":
-                        self.wfile.write(json.dumps({"error": "pretended: no internet"} if drop else {"status": "success"}).encode() + b"\n")
+                        self.wfile.write(
+                            json.dumps({"error": "pretended: no internet"} if drop else {"status": "success"}).encode() + b"\n"
+                        )
                     return
                 if body["model"] not in PretendServer.disk:
                     return self.reply({"error": "model not found"}, 404)
-                if not body["messages"]:            # after a withdrawal: unload, then load again
+                if not body["messages"]:  # after a withdrawal: unload, then load again
                     unload = body.get("keep_alive") == 0
                     (PretendServer.loaded.discard if unload else PretendServer.loaded.add)(body["model"])
                     return self.reply({"message": {"content": ""}, "done": True, "done_reason": "unload" if unload else "load"})
@@ -158,11 +183,18 @@ class PretendServer:
                     return self.reply({"error": "the request exceeds the available context size"}, 400)
                 time.sleep(0.02 if body["model"] == MODELS[0] else 0.005)
                 quote = text.partition('current">')[2].partition("</source>")[0].partition("] ")[2][:300] or CLAUSE["parent"]
-                said = json.dumps({"claims": [{"text": "As quoted.", "source": "S1", "quote": quote}]}) if body["model"] != MODELS[2] else "I think"
-                self.reply({"message": {"content": said}, "done": True, "done_reason": "stop", "eval_count": 9, "prompt_eval_duration": 10 ** 9})
+                said = (
+                    json.dumps({"claims": [{"text": "As quoted.", "source": "S1", "quote": quote}]})
+                    if body["model"] != MODELS[2]
+                    else "I think"
+                )
+                self.reply(
+                    {"message": {"content": said}, "done": True, "done_reason": "stop", "eval_count": 9, "prompt_eval_duration": 10**9}
+                )
 
             def log_message(self, *a):
                 pass
+
         self.server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         return self
@@ -188,7 +220,7 @@ def pull(model):
                 raise OSError(s["error"])
             if s["status"] == "success":
                 return
-            if s.get("total", 0) > 10 ** 7:
+            if s.get("total", 0) > 10**7:
                 now = f"file {s['digest'][7:19]}, {s.get('completed', 0) * 20 // s['total'] * 5}% of {s['total'] / 1e9:.1f} GB"
                 if now != last:
                     print(f"    {model}: {now}", flush=True)
@@ -200,7 +232,7 @@ def download(server, wait=30):
     """Returns when all models are complete on the disk. A failed download is tried again, as many times as it takes."""
     while True:
         with server():
-            while answers():                        # if Ollama itself has stopped, it is started again
+            while answers():  # if Ollama itself has stopped, it is started again
                 try:
                     missing = [m for m in MODELS if m not in on_disk()]
                     if not missing:
@@ -208,21 +240,29 @@ def download(server, wait=30):
                     print(f"Downloading {missing[0]}", flush=True)
                     pull(missing[0])
                     print(f"    {missing[0]} is complete", flush=True)
-                except BROKEN as e:                 # without the web addresses, they are very long
-                    print(f"    The download stopped: {re.sub(r'https?://[^ ]+', '...', str(e))}\n    Next try in {wait} seconds", flush=True)
+                except BROKEN as e:  # without the web addresses, they are very long
+                    print(
+                        f"    The download stopped: {re.sub(r'https?://[^ ]+', '...', str(e))}\n    Next try in {wait} seconds", flush=True
+                    )
                     time.sleep(wait)
 
 
 def six_together(model):
     """True if all six requests are being written before the first one is finished."""
+
     def one(i):
-        body = {"model": model, "think": False, "options": {"num_ctx": NUM_CTX, "num_predict": 80, "temperature": 0},
-                "messages": [{"role": "user", "content": f"Count from {i} to {i + 60}, separated by commas."}]}
+        body = {
+            "model": model,
+            "think": False,
+            "options": {"num_ctx": NUM_CTX, "num_predict": 80, "temperature": 0},
+            "messages": [{"role": "user", "content": f"Count from {i} to {i + 60}, separated by commas."}],
+        }
         first = None
         with call("/api/chat", body, 600) as r:
             for _ in r:
                 first = first or time.time()
         return first, time.time()
+
     with ThreadPoolExecutor(PARALLEL) as ex:
         times = list(ex.map(one, range(PARALLEL)))
     return max(t[0] for t in times) < min(t[1] for t in times)
@@ -246,10 +286,10 @@ def check(model):
             pass
         with call("/api/ps") as r:
             m = next(m for m in json.loads(r.read())["models"] if m["name"] == model)
-        found["gpu"] = 100 * m["size_vram"] // m["size"]     # rounded down: 100 only if all of it is on the card
+        found["gpu"] = 100 * m["size_vram"] // m["size"]  # rounded down: 100 only if all of it is on the card
         found["together"] = six_together(model)
         start = [{"role": "user", "content": "Here is a list. " + " ".join(f"item {i}," for i in range(900)) + " Say yes."}]
-        a = post(start, model, HOST)                # a repair (F13) sends the same start again. Is it read from the cache?
+        a = post(start, model, HOST)  # a repair (F13) sends the same start again. Is it read from the cache?
         b = post([*start, {"role": "assistant", "content": a["message"]["content"]}, {"role": "user", "content": "Say no."}], model, HOST)
         found["read_again"] = [round(x.get("prompt_eval_duration", 0) / 1e9, 2) for x in (a, b)]
     except (OSError, PromptTooLong, KeyError, StopIteration) as e:
@@ -262,7 +302,7 @@ def rows(out):
     lines = path.read_text(encoding="utf-8").splitlines() if path else []
     try:
         return [json.loads(line) for line in lines]
-    except ValueError:                              # stopped in the middle of a line
+    except ValueError:  # stopped in the middle of a line
         return []
 
 
@@ -284,15 +324,31 @@ def pick(results, checks):
 
 def run(a, model, out, server, env, extra):
     """run_full_benchmark.py in its own process. A crash of the model server gets two more tries, and each goes on where it was."""
-    command = [sys.executable, str(TOOLS / "run_full_benchmark.py"), "--model", model, "--host", HOST, "--concurrency", str(PARALLEL),
-               "--skip-scale", "--out-dir", str(out), "--cache-dir", str(a.run_dir / "cache"), *extra]
+    command = [
+        sys.executable,
+        str(TOOLS / "run_full_benchmark.py"),
+        "--model",
+        model,
+        "--host",
+        HOST,
+        "--concurrency",
+        str(PARALLEL),
+        "--skip-scale",
+        "--out-dir",
+        str(out),
+        "--cache-dir",
+        str(a.run_dir / "cache"),
+        *extra,
+    ]
     command += ["--embedder", "hash", "--per-type", "1"] if a.dry_run else ["--embedder", EMBEDDER]
     for attempt in range(1, 4):
         if totals(out, model):
             break
         with server(), (a.run_dir / "logs" / "benchmark.log").open("a", encoding="utf-8") as log:
             log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M')} {model} -> {out}, try {attempt}\n")
-            p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            p = subprocess.Popen(
+                command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace"
+            )
             try:
                 for line in p.stdout:
                     log.write(line)
@@ -307,10 +363,14 @@ def run(a, model, out, server, env, extra):
 
 def summary(a, checks, results, winner=None, baseline=None):
     state = "finished" if baseline else "NOT finished. If nothing is running, start the same command again"
-    md = [f"# Model selection and baseline{' (DRY RUN, the numbers mean nothing)' if a.dry_run else ''}", "",
-          f"{time.strftime('%Y-%m-%d %H:%M')}, {state}. Ollama {next((c['ollama'] for c in checks.values() if c), '?')}, {NUM_CTX} tokens, {PARALLEL} requests at once.", "",
-          "| Model | Correct | English | Chinese | Answers per minute, six at once | Slowest 5% | On the graphics card | Six together | Not JSON | Simplified Chinese | Did not fit |",
-          "| --- |" + " --- |" * 10]
+    md = [
+        f"# Model selection and baseline{' (DRY RUN, the numbers mean nothing)' if a.dry_run else ''}",
+        "",
+        f"{time.strftime('%Y-%m-%d %H:%M')}, {state}. Ollama {next((c['ollama'] for c in checks.values() if c), '?')}, {NUM_CTX} tokens, {PARALLEL} requests at once.",
+        "",
+        "| Model | Correct | English | Chinese | Answers per minute, six at once | Slowest 5% | On the graphics card | Six together | Not JSON | Simplified Chinese | Did not fit |",
+        "| --- |" + " --- |" * 10,
+    ]
     for m, c in checks.items():
         r = results.get(m)
         if not r:
@@ -329,18 +389,33 @@ def summary(a, checks, results, winner=None, baseline=None):
                 json.loads(x["text"]) if x["text"] is not None else None
             except ValueError:
                 broken += 1
-        simplified = sum(any(SIMPLIFIED & set(c["text"]) for c in q["system"]["answer"]) for q in rows(out) if q["part"] == "core" and q["lang"] == "zh")
+        simplified = sum(
+            any(SIMPLIFIED & set(c["text"]) for c in q["system"]["answer"]) for q in rows(out) if q["part"] == "core" and q["lang"] == "zh"
+        )
+
         def score(k, s=s):
             return "/".join(map(str, s.get(k, ["-"])))
-        md.append(f"| {'**' + m + '**' if m == winner else m} | {score('answers')} | {score('en')} | {score('zh')} | {r['load']['per_minute']:.1f} | {r['load']['p95']:.0f} s "
-                  f"| {c['gpu']}%{', only to compare' if winner and c['gpu'] < checks[winner]['gpu'] else ''} | {'yes' if c.get('together') else 'NO'} | {broken} | {simplified} | {s.get('too_long', [0, 0])[1]} |")
+
+        md.append(
+            f"| {'**' + m + '**' if m == winner else m} | {score('answers')} | {score('en')} | {score('zh')} | {r['load']['per_minute']:.1f} | {r['load']['p95']:.0f} s "
+            f"| {c['gpu']}%{', only to compare' if winner and c['gpu'] < checks[winner]['gpu'] else ''} | {'yes' if c.get('together') else 'NO'} | {broken} | {simplified} | {s.get('too_long', [0, 0])[1]} |"
+        )
     if winner:
-        md += ["", f"**Winner: {winner}.** Rule: only a model that fits fully on the graphics card can win. Of these, the most correct answers. Within {CLOSE} answers of the best, the faster one with six requests."]
+        md += [
+            "",
+            f"**Winner: {winner}.** Rule: only a model that fits fully on the graphics card can win. Of these, the most correct answers. Within {CLOSE} answers of the best, the faster one with six requests.",
+        ]
         if checks[winner]["gpu"] < 100:
-            md += ["", f"WARNING: no model that finished fits fully on the graphics card. The winner has the largest share on it, {checks[winner]['gpu']}%."]
+            md += [
+                "",
+                f"WARNING: no model that finished fits fully on the graphics card. The winner has the largest share on it, {checks[winner]['gpu']}%.",
+            ]
     for m, c in checks.items():
         if c.get("read_again"):
-            md += ["", f"{m}: reading a long prompt took {c['read_again'][0]} s, and {c['read_again'][1]} s when it was sent again with a new last line."]
+            md += [
+                "",
+                f"{m}: reading a long prompt took {c['read_again'][0]} s, and {c['read_again'][1]} s when it was sent again with a new last line.",
+            ]
     if baseline:
         report = a.run_dir / "baseline" / ("smoke_report.md" if a.dry_run else "report.md")
         md += ["", f"## Baseline with {winner}", "", *report.read_text(encoding="utf-8").splitlines()[1:]]
@@ -350,7 +425,7 @@ def summary(a, checks, results, winner=None, baseline=None):
 def on_battery():
     if os.name != "nt":
         return False
-    status = (ctypes.c_byte * 12)()                 # SYSTEM_POWER_STATUS. The first byte is 0 without mains power
+    status = (ctypes.c_byte * 12)()  # SYSTEM_POWER_STATUS. The first byte is 0 without mains power
     return bool(ctypes.windll.kernel32.GetSystemPowerStatus(status)) and status[0] == 0
 
 
@@ -370,14 +445,14 @@ def main():
     if not a.dry_run and not exe:
         sys.exit("Ollama is not installed. If it is, open a new window, or give its path with --ollama")
     (a.run_dir / "logs").mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "CUDA_VISIBLE_DEVICES": "-1"}   # the graphics card is for Ollama
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "CUDA_VISIBLE_DEVICES": "-1"}  # the graphics card is for Ollama
     if not a.dry_run:
         a.models_dir = a.models_dir.resolve()
         (a.models_dir / "ollama").mkdir(parents=True, exist_ok=True)
         env |= {"HF_HOME": str(a.models_dir / "huggingface"), "HF_HUB_DISABLE_SYMLINKS_WARNING": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
         print("Embedder")
         load = f"from sentence_transformers import SentenceTransformer; SentenceTransformer('{EMBEDDER}')"
-        for offline in ("1", "0"):                  # the network is used only if they are not on the disk yet
+        for offline in ("1", "0"):  # the network is used only if they are not on the disk yet
             r = subprocess.run([sys.executable, "-c", load], env={**env, "HF_HUB_OFFLINE": offline}, capture_output=offline == "1")
             if r.returncode == 0:
                 break
@@ -389,14 +464,14 @@ def main():
         return PretendServer() if a.dry_run else Server(exe, a.models_dir, a.run_dir)
 
     if os.name == "nt":
-        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # stay awake until this program ends
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # stay awake until this program ends
     if on_battery():
         print("WARNING: the laptop runs on battery. That is much slower, and it may go to sleep. Plug it in.")
     checks, results = {m: {} for m in MODELS}, {}
     summary(a, checks, results)
     download(server, *[1] * a.dry_run)
     print("All models are complete on the disk")
-    for m in MODELS:                                # all checks first: problems show up while you are still here
+    for m in MODELS:  # all checks first: problems show up while you are still here
         print(f"Checking {m}")
         kept = a.run_dir / "selection" / m.replace(":", "_") / "check.json"
         old = json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {}
@@ -407,7 +482,14 @@ def main():
                 checks[m] = check(m)
             kept.parent.mkdir(parents=True, exist_ok=True)
             kept.write_text(json.dumps(checks[m], ensure_ascii=False, indent=1), encoding="utf-8")
-        print("    " + (f"OUT: {checks[m]['failed']}" if checks[m].get("failed") else f"fine, {checks[m]['gpu']}% on the graphics card, six together: {checks[m]['together']}"))
+        print(
+            "    "
+            + (
+                f"OUT: {checks[m]['failed']}"
+                if checks[m].get("failed")
+                else f"fine, {checks[m]['gpu']}% on the graphics card, six together: {checks[m]['together']}"
+            )
+        )
         summary(a, checks, results)
     if all(c.get("failed") for c in checks.values()):
         sys.exit(f"No model passed the check. See {a.run_dir / 'summary.md'}")

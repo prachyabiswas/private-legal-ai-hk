@@ -1,5 +1,6 @@
 """The page beside each quote (F24). The picture is made in memory from the file of the firm, after the gate check, and only if the
 file still gives the text that was read at intake. A small server on this computer sends it to the browser. Nothing is written to the disk."""
+
 import hashlib
 import io
 import json
@@ -15,8 +16,8 @@ from . import seed
 from .ingest import ZERO_WIDTH_RE, make_chunks
 from .verify import body
 
-AROUND = 900                # characters of the text before and after a quote
-RESOLUTION = 110            # of the picture of a PDF page
+AROUND = 900  # characters of the text before and after a quote
+RESOLUTION = 110  # of the picture of a PDF page
 
 
 def tight(s):
@@ -26,6 +27,7 @@ def tight(s):
 
 class Seen(NamedTuple):
     """What the lawyer sees beside a claim: a picture (PNG) of one page, or the text around the quote."""
+
     png: bytes = b""
     page: int = 0
     pages: int = 0
@@ -39,7 +41,7 @@ def _places(letters, quote, passage):
     """Where the quote is in the letters of a paper, as (start, end), or None. If it stands there more than once, the place counts
     that has the same text in front of it as the passage."""
     text, want, around = "".join(x for x, *_ in letters), tight(quote), tight(passage)
-    before, best = around[:max(around.find(want), 0)][-200:], None
+    before, best = around[: max(around.find(want), 0)][-200:], None
     at = text.find(want) if want else -1
     while at >= 0:
         same = 0
@@ -54,6 +56,7 @@ def _places(letters, quote, passage):
 def _mark(image, boxes):
     """Yellow over the words, which stay readable."""
     from PIL import Image, ImageChops, ImageDraw
+
     layer = Image.new("RGB", image.size, "white")
     draw = ImageDraw.Draw(layer)
     for x0, top, x1, bottom in boxes:
@@ -76,24 +79,29 @@ def picture(data, suffix, quote, passage, boxes=()):
         straight, lines = kept.get(n, (False, []))
         scans[n] = seed._straighten(image) if straight else image
         return [(x, n, tuple(box)) for text, score, box in lines if score >= seed.WEAK for x in tight(text)]
+
     if suffix != ".pdf":
         from PIL import Image
+
         with Image.open(io.BytesIO(data)) as image:
             letters = scan(image.convert("RGB"), 1)
         found = _places(letters, quote, passage)
-        return found and Seen(_mark(scans[1], {b for _, _, b in letters[found[0]:found[1]]}), 1, 1)
+        return found and Seen(_mark(scans[1], {b for _, _, b in letters[found[0] : found[1]]}), 1, 1)
     import pdfplumber
+
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages, 1):
             seen = page.filter(seed.visible)
-            if seen.extract_text().strip():         # the same order of the letters as in the text that was read
-                letters += [(x, n, (c["x0"], c["top"], c["x1"], c["bottom"])) for text, c in seen.get_textmap().tuples if c for x in tight(text)]
+            if seen.extract_text().strip():  # the same order of the letters as in the text that was read
+                letters += [
+                    (x, n, (c["x0"], c["top"], c["x1"], c["bottom"])) for text, c in seen.get_textmap().tuples if c for x in tight(text)
+                ]
             else:
                 letters += scan(page.to_image(resolution=seed.SCAN).original, n)
         found, pages = _places(letters, quote, passage), len(pdf.pages)
         if not found:
             return None
-        hit = letters[found[0]:found[1]]
+        hit = letters[found[0] : found[1]]
         n, last = hit[0][1], hit[-1][1]
         boxes = {b for _, p, b in hit if p == n}
         if n in scans:
@@ -110,7 +118,12 @@ def around(passage, quote, note=""):
     at = max(text.lower().find(quote.lower()), 0)
     end = at + len(quote)
     start, stop = max(0, at - AROUND), min(len(text), end + AROUND)
-    return Seen(before=("... " if start else "") + text[start:at], quote=text[at:end], after=text[end:stop] + (" ..." if stop < len(text) else ""), note=note)
+    return Seen(
+        before=("... " if start else "") + text[start:at],
+        quote=text[at:end],
+        after=text[end:stop] + (" ..." if stop < len(text) else ""),
+        note=note,
+    )
 
 
 def unchanged(data, suffix, known, passages):
@@ -119,7 +132,7 @@ def unchanged(data, suffix, known, passages):
         return True
     try:
         text = seed.read_bytes(data, suffix).text
-    except Exception:                               # a broken PDF can raise anything
+    except Exception:  # a broken PDF can raise anything
         return False
     return {body(c) for c in make_chunks("compare", "file", text)} == {body(c) for c in passages}
 
@@ -135,10 +148,22 @@ def beside(claim, passage, path, known, passages):
     if data is None:
         return around(passage, claim["quote"], "The file of the firm cannot be opened now. This is the text that was read at intake.")
     if not unchanged(data, path.suffix.lower(), known.get("hash"), passages):
-        return around(passage, claim["quote"], "THE FILE HAS CHANGED since it was read, so there is no picture. This is the text that was read at intake.")
+        return around(
+            passage,
+            claim["quote"],
+            "THE FILE HAS CHANGED since it was read, so there is no picture. This is the text that was read at intake.",
+        )
     if path.suffix.lower() == ".txt":
         return around(passage, claim["quote"])
-    return picture(data, path.suffix.lower(), claim["quote"], body(passage), known.get("boxes", ()) if hashlib.sha256(data).hexdigest() == known.get("hash") else ()) or around(passage, claim["quote"], "The quote runs over a page header, so no place on the page can be marked. This is the text that was read.")
+    return picture(
+        data,
+        path.suffix.lower(),
+        claim["quote"],
+        body(passage),
+        known.get("boxes", ()) if hashlib.sha256(data).hexdigest() == known.get("hash") else (),
+    ) or around(
+        passage, claim["quote"], "The quote runs over a page header, so no place on the page can be marked. This is the text that was read."
+    )
 
 
 # ---- the server -----------------------------------------------------------------------------------------------------------
@@ -185,6 +210,7 @@ open(data.start); setInterval(check, 2000); document.addEventListener("visibilit
 
 class PageServer:
     """Sends the pages of /show, on 127.0.0.1 only. Every request goes through `app.viewed`, which checks the access again."""
+
     def __init__(self, app):
         server = self
 
@@ -192,8 +218,9 @@ class PageServer:
             def do_GET(self):
                 server.answer(self)
 
-            def log_message(self, *a):              # the address of a page is a secret
+            def log_message(self, *a):  # the address of a page is a secret
                 pass
+
         self.app, self.http = app, ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.http.daemon_threads = True
         self.host = f"127.0.0.1:{self.http.server_port}"
@@ -209,14 +236,16 @@ class PageServer:
     def answer(self, request):
         _, token, what, *more = [*request.path.split("/"), "", ""]
         nonce, code, kind, out = secrets.token_urlsafe(12), 200, "application/json", b'{"open": false}'
-        view = self.app.viewed(token) if request.headers.get("Host") == self.host else None        # another name for this computer is refused
+        view = self.app.viewed(token) if request.headers.get("Host") == self.host else None  # another name for this computer is refused
         try:
             if not view:
                 code = 200 if what == "alive" else 410
             elif what == "alive":
                 out = b'{"open": true}'
             elif what == "":
-                data = json.dumps({"title": view.title, "who": view.who, "claims": view.cards, "start": view.start}, ensure_ascii=False).replace("<", "\\u003c")
+                data = json.dumps(
+                    {"title": view.title, "who": view.who, "claims": view.cards, "start": view.start}, ensure_ascii=False
+                ).replace("<", "\\u003c")
                 kind, out = "text/html; charset=utf-8", PAGE.replace("NONCE", nonce).replace("DATA", data, 1).encode()
             elif what in ("beside", "picture") and more[0].isdigit() and int(more[0]) < len(view.claims):
                 seen = view.beside(int(more[0]))
@@ -224,32 +253,50 @@ class PageServer:
                     kind, out = "image/png", seen.png
                 else:
                     out = json.dumps({k: v for k, v in seen._asdict().items() if k != "png"}, ensure_ascii=False).encode()
-                if not self.app.viewed(token):      # it took a moment, and the access may have ended
+                if not self.app.viewed(token):  # it took a moment, and the access may have ended
                     code, kind, out = 410, "application/json", b"{}"
             else:
                 code, out = 404, b"{}"
-        except Exception:                           # the message could hold text of a paper
+        except Exception:  # the message could hold text of a paper
             code, kind, out = 500, "application/json", b"{}"
         try:
             request.send_response(code)
-            for name, value in (("Content-Type", kind), ("Content-Length", str(len(out))), ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"),
-                                ("Content-Security-Policy", f"default-src 'none'; img-src 'self'; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")):
+            for name, value in (
+                ("Content-Type", kind),
+                ("Content-Length", str(len(out))),
+                ("Cache-Control", "no-store"),
+                ("Referrer-Policy", "no-referrer"),
+                ("X-Content-Type-Options", "nosniff"),
+                (
+                    "Content-Security-Policy",
+                    f"default-src 'none'; img-src 'self'; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                ),
+            ):
                 request.send_header(name, value)
             request.end_headers()
             request.wfile.write(out)
-        except OSError:                             # the browser was closed
+        except OSError:  # the browser was closed
             pass
 
 
 class View:
     """One /show: the claims, and what stands beside each. It lives in memory and goes when the access ends."""
+
     def __init__(self, app, user, matter, session, claims, cards, start):
-        self.app, self.user, self.matter, self.session, self.claims, self.cards, self.start = app, user, matter, session, claims, cards, start
+        self.app, self.user, self.matter, self.session, self.claims, self.cards, self.start = (
+            app,
+            user,
+            matter,
+            session,
+            claims,
+            cards,
+            start,
+        )
         self.title, self.who = matter, f"{user}, {time.strftime('%Y-%m-%d %H:%M')}"
         self._seen, self._lock = {}, threading.Lock()
 
     def beside(self, n):
-        with self._lock:                            # the page and its picture are asked for one after the other
+        with self._lock:  # the page and its picture are asked for one after the other
             if n not in self._seen:
                 self._seen[n] = beside(self.claims[n], *self.app.paper_of(self, self.claims[n]))
             return self._seen[n]

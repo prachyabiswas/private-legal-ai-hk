@@ -4,6 +4,7 @@ Document text is ALWAYS untrusted data, never instructions (R5).
 Every chunk has a `label` such as "[Cap. 71, s. 7] ". The label is ours, not the document's, so the
 citation verifier never accepts it as a quote (see verify.py).
 """
+
 import re
 import unicodedata
 from collections import Counter
@@ -20,9 +21,12 @@ INJECTION_PATTERNS = [
 ]
 _inj = [re.compile(p, re.I) for p in INJECTION_PATTERNS]
 
-MONTHS = {m: i for i, m in enumerate(
-    ["January", "February", "March", "April", "May", "June", "July",
-     "August", "September", "October", "November", "December"], 1)}
+MONTHS = {
+    m: i
+    for i, m in enumerate(
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"], 1
+    )
+}
 _MON = "|".join(MONTHS)
 DATE_RES = [  # (pattern, order of the groups as year, month, day)
     (re.compile(rf"\b(\d{{1,2}})\s+({_MON})\s+(\d{{4}})\b", re.I), (3, 2, 1)),
@@ -35,19 +39,38 @@ CAP_ID_RE = re.compile(r"IDENTIFIER:\s*/hk/cap(\d+[A-Z]*)", re.I)
 CAP_FILE_RE = re.compile(r"cap(\d+[A-Z]*)", re.I)
 SEC_HEAD_RE = re.compile(r"^(\d+[A-Z]*)\.\s+(\S.*)$")
 ART_HEAD_RE = re.compile(r"^(?:Article (\d+[A-Z]*)\.|第(\d+[A-Z]*)條\.)")
-_UNITS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh",
-          "Twelfth", "Thirteenth", "Fourteenth", "Fifteenth", "Sixteenth", "Seventeenth", "Eighteenth", "Nineteenth",
-          "Twentieth"]
+_UNITS = [
+    "First",
+    "Second",
+    "Third",
+    "Fourth",
+    "Fifth",
+    "Sixth",
+    "Seventh",
+    "Eighth",
+    "Ninth",
+    "Tenth",
+    "Eleventh",
+    "Twelfth",
+    "Thirteenth",
+    "Fourteenth",
+    "Fifteenth",
+    "Sixteenth",
+    "Seventeenth",
+    "Eighteenth",
+    "Nineteenth",
+    "Twentieth",
+]
 ORDINALS = {w: str(i) for i, w in enumerate(_UNITS, 1)} | {f"Twenty-{w.lower()}": str(20 + i) for i, w in enumerate(_UNITS[:9], 1)}
 SCHED_HEAD_RE = re.compile(rf"^(?:Schedule\s*(\d*[A-Z]*)|({'|'.join(ORDINALS)}) Schedule|附表\s*(\d+[A-Z]*))(?=\s|\[|\(|$)")
 PART_HEAD_RE = re.compile(r"^(?:Part\s+([0-9IVXLC]+[A-Z]*)|第\s*([0-9IVXLC]+[A-Z]*)\s*部)(?=\s|$)")
 DIV_HEAD_RE = re.compile(r"^(?:(?:Sub)?[Dd]ivision\s+\w+|第\s*\w+\s*(?:次)?分部)(?=\s|$)")
 
 
-ZERO_WIDTH_RE = re.compile("[\u200b-\u200d\u2060\ufeff\u00ad]")       # characters nobody can see on the page
+ZERO_WIDTH_RE = re.compile("[\u200b-\u200d\u2060\ufeff\u00ad]")  # characters nobody can see on the page
 CJK_RE = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 _CJK = "\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"
-CJK_GAP_RE = re.compile(rf"(?<=[{_CJK}])\s+|\s+(?=[{_CJK}])")             # a line break inside a Chinese sentence is not a space
+CJK_GAP_RE = re.compile(rf"(?<=[{_CJK}])\s+|\s+(?=[{_CJK}])")  # a line break inside a Chinese sentence is not a space
 
 
 def norm(s):
@@ -85,7 +108,7 @@ def split(text, size, overlap):
         raise ValueError("size must be greater than overlap")
     out, i = [], 0
     while i < len(text):
-        out.append(text[i:i + size])
+        out.append(text[i : i + size])
         if i + size >= len(text):
             break
         i += size - overlap
@@ -93,12 +116,26 @@ def split(text, size, overlap):
 
 
 def _chunk(cid, pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged=None, **extra):
-    return {"id": cid, "pid": pid, "matter": matter, "doc": doc_id, "kind": kind, "label": label,
-            "text": label + child, "parent": label + parent, "lang": lang_of(child), "eff_from": eff,
-            "superseded": superseded, "flagged": injection_flag(parent) if flagged is None else flagged, **extra}
+    return {
+        "id": cid,
+        "pid": pid,
+        "matter": matter,
+        "doc": doc_id,
+        "kind": kind,
+        "label": label,
+        "text": label + child,
+        "parent": label + parent,
+        "lang": lang_of(child),
+        "eff_from": eff,
+        "superseded": superseded,
+        "flagged": injection_flag(parent) if flagged is None else flagged,
+        **extra,
+    }
 
 
-DIGIT_VALUE = {c: i for i, cs in enumerate(("〇零", "一壹", "二兩两貳", "三叁", "四肆", "五伍", "六陸", "七柒", "八捌", "九玖")) for c in cs}
+DIGIT_VALUE = {
+    c: i for i, cs in enumerate(("〇零", "一壹", "二兩两貳", "三叁", "四肆", "五伍", "六陸", "七柒", "八捌", "九玖")) for c in cs
+}
 SMALL_UNIT = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000}
 
 
@@ -106,11 +143,11 @@ def chinese_int(s):
     """十九 -> 19, 二百一十四 -> 214, 二〇二五 -> 2025. Below 10,000 only. None if it cannot be read."""
     if not any(c in SMALL_UNIT for c in s):
         return int("".join(str(DIGIT_VALUE[c]) for c in s)) if s and all(c in DIGIT_VALUE for c in s) else None
-    total, digit, last = 0, None, 10 ** 4
+    total, digit, last = 0, None, 10**4
     for c in s:
         if c in DIGIT_VALUE:
             if digit:
-                return None                         # two digits in a row
+                return None  # two digits in a row
             digit = DIGIT_VALUE[c]
         elif c in SMALL_UNIT and SMALL_UNIT[c] < last:
             last = SMALL_UNIT[c]
@@ -118,16 +155,19 @@ def chinese_int(s):
         else:
             return None
     if digit and last >= 100 and s[-2] not in "〇零":
-        return None                                 # 八千八 is 8,800 in speech and 8,008 on paper
+        return None  # 八千八 is 8,800 in speech and 8,008 on paper
     return total + (digit or 0)
 
 
 _NUM = r"\d{1,3}(?:\.\d{1,3})*"
 CLAUSE_HEAD_RE = re.compile(
     rf"^(?:(?:Clause|Section|Article|CLAUSE|SECTION|ARTICLE)\s+)?(?P<n>\d{{1,3}}(?:\.\d{{1,3}})+\.?|\d{{1,3}}\.)\s*(?!(?:{_MON})\b)(?=[A-Z\"'“‘(\[「\u4e00-\u9fff])"
-    rf"|^第\s*(?P<zh>{_NUM}|[{''.join(DIGIT_VALUE)}{''.join(SMALL_UNIT)}]+)\s*條(?=[\s.:。、]|$)")
+    rf"|^第\s*(?P<zh>{_NUM}|[{''.join(DIGIT_VALUE)}{''.join(SMALL_UNIT)}]+)\s*條(?=[\s.:。、]|$)"
+)
 AFTER_BREAK_RE = re.compile(r"(?:\b(?:[Cc]lauses?|[Ss]ections?|[Aa]rticles?|[Pp]aragraphs?|[Nn]os?\.|and|or|to|of|under|in)|[,、第])$")
-SIGN_RE = re.compile(r"^(?:Signed (?:for|by|on|and)\b|SIGNED\b|Executed (?:by|as)\b|IN WITNESS WHEREOF|In witness whereof|Yours (?:faithfully|sincerely|truly)|_{5,}|簽署人|簽署:|此致)")
+SIGN_RE = re.compile(
+    r"^(?:Signed (?:for|by|on|and)\b|SIGNED\b|Executed (?:by|as)\b|IN WITNESS WHEREOF|In witness whereof|Yours (?:faithfully|sincerely|truly)|_{5,}|簽署人|簽署:|此致)"
+)
 SCHEDULE_RE = re.compile(r"^(?:SCHEDULE|Schedule|EXHIBIT|Exhibit|APPENDIX|Appendix|ANNEX|Annex|附表|附件)(?:\s*[A-Z0-9]{1,4})?$")
 
 
@@ -156,8 +196,8 @@ def _next_inside(line, number):
     follows = {".".join([*parts[:i], str(int(parts[i]) + 1)]) for i in range(len(parts))}
     follows |= {f"{n}.1" for n in follows} | {f"{'.'.join(parts)}.1"}
     for m in INSIDE_RE.finditer(line):
-        if m["n"] in follows and not AFTER_BREAK_RE.search(line[max(0, m.start() - 20):m.start()].rstrip()):
-            return m.start(), number[:len(number) - len(number.rpartition(" ")[2])] + m["n"]
+        if m["n"] in follows and not AFTER_BREAK_RE.search(line[max(0, m.start() - 20) : m.start()].rstrip()):
+            return m.start(), number[: len(number) - len(number.rpartition(" ")[2])] + m["n"]
     return None
 
 
@@ -177,14 +217,14 @@ def clauses(text):
             n = m["n"].rstrip(".") if m["n"] else m["zh"] if m["zh"][0].isdigit() else chinese_int(m["zh"])
             out.append([f"{schedule}{n}", []])
         elif SCHEDULE_RE.match(line):
-            schedule = f"{line.split()[0].capitalize()}{line[len(line.split()[0]):]}, para. "
+            schedule = f"{line.split()[0].capitalize()}{line[len(line.split()[0]) :]}, para. "
             out.append([None, []])
         elif SIGN_RE.match(line) and out[-1][0]:
             out.append([None, []])
-        while out[-1][0] and (cut := _next_inside(raw, out[-1][0])):       # some files hold a whole contract in one line
-            out[-1][1].append(raw[:cut[0]])
+        while out[-1][0] and (cut := _next_inside(raw, out[-1][0])):  # some files hold a whole contract in one line
+            out[-1][1].append(raw[: cut[0]])
             out.append([cut[1], []])
-            raw = raw[cut[0]:]
+            raw = raw[cut[0] :]
         out[-1][1].append(raw)
     if not any(n for n, _ in out):
         return None
@@ -192,8 +232,14 @@ def clauses(text):
     for i, (n, lines) in enumerate(out):
         whole = "\n".join(lines)
         after = out[i + 1][0] if i + 1 < len(out) else None
-        if n and after and after.startswith(f"{n}.") and len(whole) < 120 and not re.search(r"[.。:;]\s*\S", re.sub(r"^\D{0,9}[\d.]+", "", whole)):
-            heading.append(whole)                   # only a title: the first sub-clause takes it
+        if (
+            n
+            and after
+            and after.startswith(f"{n}.")
+            and len(whole) < 120
+            and not re.search(r"[.。:;]\s*\S", re.sub(r"^\D{0,9}[\d.]+", "", whole))
+        ):
+            heading.append(whole)  # only a title: the first sub-clause takes it
             continue
         whole, heading = "\n".join([*heading, whole]), []
         twin = next((d for d in reversed(done) if n and d[0] == n), None)
@@ -213,7 +259,8 @@ def split_words(text, size, overlap):
         for j in range(i, low, -1):
             if text[j - 1].isspace() or text[j].isspace() or CJK_RE.match(text[j - 1]) and CJK_RE.match(text[j]):
                 return j
-        return i                                    # one endless word
+        return i  # one endless word
+
     out, i = [], 0
     while len(text) - i > size:
         end = edge(i + size, i + size // 2)
@@ -222,7 +269,7 @@ def split_words(text, size, overlap):
     return out + [text[i:].strip()]
 
 
-UNCERTAIN = 0.85        # the score of the OCR for a line. Below it, words or digits can be wrong
+UNCERTAIN = 0.85  # the score of the OCR for a line. Below it, words or digits can be wrong
 
 
 def _scan_marks(parents, scan):
@@ -236,8 +283,12 @@ def _scan_marks(parents, scan):
 
 def listed(paper):
     """What the version list says about a paper, from its row."""
-    return {"author": paper.get("author", "other side"), "status": paper.get("status", "not known"),
-            "confirmed": str(paper.get("confirmed", "")).lower() == "true", "paper_version": int(paper.get("version", 1))}
+    return {
+        "author": paper.get("author", "other side"),
+        "status": paper.get("status", "not known"),
+        "confirmed": str(paper.get("confirmed", "")).lower() == "true",
+        "paper_version": int(paper.get("version", 1)),
+    }
 
 
 def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title=None, flagged=False, paper=None, scan=()):
@@ -257,7 +308,24 @@ def make_chunks(matter, doc_id, text, superseded=False, kind="matter", doc_title
     for pi, ((clause, label, parent), mark) in enumerate(zip(passages, _scan_marks([p for *_, p in passages], scan), strict=False)):
         pid = f"{matter}-{doc_id}-p{pi}"
         for ci, child in enumerate(split_words(parent, 400, 80)):
-            chunks.append(_chunk(f"{pid}c{ci}", pid, matter, doc_id, kind, label, child, parent, eff, superseded, flagged, clause=clause, scan=mark, **about))
+            chunks.append(
+                _chunk(
+                    f"{pid}c{ci}",
+                    pid,
+                    matter,
+                    doc_id,
+                    kind,
+                    label,
+                    child,
+                    parent,
+                    eff,
+                    superseded,
+                    flagged,
+                    clause=clause,
+                    scan=mark,
+                    **about,
+                )
+            )
     return chunks
 
 
@@ -279,7 +347,7 @@ def _statute_blocks(lines):
         line = raw.strip()
         if not line:
             continue
-        head = i == 0 or not lines[i - 1].strip()       # headings always follow a blank line
+        head = i == 0 or not lines[i - 1].strip()  # headings always follow a blank line
         alone = i + 1 >= len(lines) or not lines[i + 1].strip()
         sc, pt = (SCHED_HEAD_RE.match(line), PART_HEAD_RE.match(line)) if head else (None, None)
         if sc:
@@ -302,15 +370,16 @@ def _statute_blocks(lines):
         art = ART_HEAD_RE.match(line) if head and sched is not None else None
         if sec or art:
             close()
-            label = where(f"art. {art.group(1) or art.group(2)}" if art else
-                          f"para. {sec.group(1)}" if sched is not None else f"s. {sec.group(1)}")
+            label = where(
+                f"art. {art.group(1) or art.group(2)}" if art else f"para. {sec.group(1)}" if sched is not None else f"s. {sec.group(1)}"
+            )
             buf, pending = pending + [line], []
             continue
         if head and alone and (DIV_HEAD_RE.match(line) or (len(line) < 120 and line[-1] not in ".;:。；：)）")):
-            close()                                      # a heading that belongs to what follows
+            close()  # a heading that belongs to what follows
             pending.append(line)
             continue
-        if pending and not buf:                          # text straight after a heading, with no number of its own
+        if pending and not buf:  # text straight after a heading, with no number of its own
             buf, pending = pending, []
         buf.append(line)
     buf = pending + buf if not buf else buf
@@ -330,12 +399,31 @@ def make_authority_chunks(doc_id, text, cap=None):
     chunks = []
     for si, (where, block) in enumerate(_statute_blocks(body.splitlines())):
         label = f"[Cap. {cap}, {where}] " if cap else f"[{doc_id}, {where}] "
-        heading = next((m.group(2) for line in block.splitlines() if (m := SEC_HEAD_RE.match(line.strip()))), "") if where.startswith("s. ") else ""
+        heading = (
+            next((m.group(2) for line in block.splitlines() if (m := SEC_HEAD_RE.match(line.strip()))), "")
+            if where.startswith("s. ")
+            else ""
+        )
         for pi, parent in enumerate(split(norm(block), 3000, 300)):
             pid = f"PUBLIC-{doc_id}-s{si}p{pi}"
             for ci, child in enumerate(split(parent, 500, 100)):
-                chunks.append(_chunk(f"{pid}c{ci}", pid, "PUBLIC", doc_id, "authority", label, child, parent,
-                                     version, False, cap=cap, section=where, heading=norm(heading)))
+                chunks.append(
+                    _chunk(
+                        f"{pid}c{ci}",
+                        pid,
+                        "PUBLIC",
+                        doc_id,
+                        "authority",
+                        label,
+                        child,
+                        parent,
+                        version,
+                        False,
+                        cap=cap,
+                        section=where,
+                        heading=norm(heading),
+                    )
+                )
     return chunks
 
 
@@ -363,5 +451,7 @@ def make_judgment_chunks(doc_id, text):
         for pi, parent in enumerate(split(norm(block), 3000, 300)):
             pid = f"PUBLIC-{doc_id}-s{si}p{pi}"
             for ci, child in enumerate(split(parent, 500, 100)):
-                chunks.append(_chunk(f"{pid}c{ci}", pid, "PUBLIC", doc_id, "authority", label, child, parent, version, False, cap=cite, section=where))
+                chunks.append(
+                    _chunk(f"{pid}c{ci}", pid, "PUBLIC", doc_id, "authority", label, child, parent, version, False, cap=cite, section=where)
+                )
     return chunks

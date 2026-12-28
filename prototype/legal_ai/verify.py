@@ -10,6 +10,7 @@ A claim survives only if
 Rule 4 stops "In Re Ghost [2019] HKCFA 999 the court held ..." from riding on a real but unrelated quote.
 A claim from the other side's paper gets "The other side says:" in front.
 """
+
 import difflib
 import re
 
@@ -29,12 +30,14 @@ def _same_words(quote):
 
 
 def body(src):
-    return norm(src["parent"][len(src.get("label", "")):])
+    return norm(src["parent"][len(src.get("label", "")) :])
 
 
 # ---- who wrote the paper, and does it bind? Code decides this from the version list, never the model --------------------
 THEY_SAY_RE = re.compile(r"^(?:the other side says?(?: that)?|對方(?:稱|說|聲稱))\s*[:,]?\s*", re.I)
-BINDING_RE = re.compile(r"(?<!not )(?<!not legally )(?<!non-)(?<!never )(?<!no longer )(?<!n't )\bbinding\b|(?<![不沒無具])(?:具有|具|有)(?:法律)?約束力", re.I)
+BINDING_RE = re.compile(
+    r"(?<!not )(?<!not legally )(?<!non-)(?<!never )(?<!no longer )(?<!n't )\bbinding\b|(?<![不沒無具])(?:具有|具|有)(?:法律)?約束力", re.I
+)
 STANDING = {"signed": "signed", "current draft": "latest draft, not signed", "old draft": "old draft, not current"}
 
 
@@ -44,8 +47,12 @@ def from_other_side(src):
 
 
 def binding(src):
-    return src["kind"] != "authority" and not src.get("superseded") and not from_other_side(src) \
+    return (
+        src["kind"] != "authority"
+        and not src.get("superseded")
+        and not from_other_side(src)
         and bool(src.get("status") == "signed" or src.get("confirmed"))
+    )
 
 
 def standing(src):
@@ -53,7 +60,9 @@ def standing(src):
         return ""
     if src.get("superseded"):
         return STANDING["old draft"]
-    return "confirmed by a lawyer as in force" if src.get("confirmed") else STANDING.get(src.get("status"), "not known whether it is signed")
+    return (
+        "confirmed by a lawyer as in force" if src.get("confirmed") else STANDING.get(src.get("status"), "not known whether it is signed")
+    )
 
 
 def they_say(text):
@@ -79,19 +88,25 @@ def wrong_language(text, lang):
     words = [w for w in re.findall(r"(?<![A-Za-z])[a-z]{2,}(?![A-Za-z])", text) if w not in _SMALL_WORDS]
     if lang == "zh":
         return len(words) >= 2 and chinese < len(words)
-    return chinese > 2 * len(re.findall(r"[A-Za-z]{2,}", text)) and (chinese > 12 or bool(re.search("[的是了不須在於及將由應可有為向，。；]", text)))
+    return chinese > 2 * len(re.findall(r"[A-Za-z]{2,}", text)) and (
+        chinese > 12 or bool(re.search("[的是了不須在於及將由應可有為向，。；]", text))
+    )
 
 
 def to_repair(kept, dropped, lang):
     """What the model is asked to correct: every claim that was removed, and every one in the wrong language. `kept` marks the latter,
     because it is right and is shown if the repair does not help."""
-    return dropped + [{"claim": {k: c[k] for k in ("text", "source", "quote", "part", "row") if k in c}, "why": WRONG_LANGUAGE, "kept": c}
-                      for c in kept if wrong_language(THEY_SAY_RE.sub("", c["text"]), lang)]
+    return dropped + [
+        {"claim": {k: c[k] for k in ("text", "source", "quote", "part", "row") if k in c}, "why": WRONG_LANGUAGE, "kept": c}
+        for c in kept
+        if wrong_language(THEY_SAY_RE.sub("", c["text"]), lang)
+    ]
 
 
 def _alike(a, b):
     def same(x):
         return difflib.SequenceMatcher(None, str(a.get(x, ""))[:400].lower(), str(b.get(x, ""))[:400].lower()).ratio()
+
     return same("text") + same("quote") + (a.get("source") == b.get("source")) / 2
 
 
@@ -100,10 +115,10 @@ def merge(kept, failed, new, lang):
     failed. One that repeats a claim that passed, or that is left over, is not taken."""
     out, open_ = list(kept), list(failed)
     for n in new:
-        if any(n["chunk"] == k["chunk"] and difflib.SequenceMatcher(None, n["text"], k["text"]).ratio() > .9 for k in out) or not open_:
+        if any(n["chunk"] == k["chunk"] and difflib.SequenceMatcher(None, n["text"], k["text"]).ratio() > 0.9 for k in out) or not open_:
             continue
         best = max(open_, key=lambda f: _alike(f["claim"] if isinstance(f["claim"], dict) else {}, n))
-        if "row" in n:                              # a line of a list of issues stays with its issue
+        if "row" in n:  # a line of a list of issues stays with its issue
             n = {**n, "row": best["claim"]["row"]}
         if "kept" not in best:
             out.append(n)
@@ -130,7 +145,7 @@ def verify(output, sources, laws=()):
         elif len(q) < (4 if CJK_RE.search(q) else 8) or not (found := re.search(_same_words(q), body(src), re.I)):
             why = "quote is not in the source"
         else:
-            q = found.group(0)                      # the words of the source, also where the model wrote another capital letter or another quotation mark
+            q = found.group(0)  # the words of the source, also where the model wrote another capital letter or another quotation mark
             bad = foreign(norm(text), q, src, laws)
             absent = missing(without_names(norm(text)), without_names(q))
             why = "; ".join(f"{start}{', '.join(x)}" for start, x in ((FOREIGN, bad), (ABSENT, absent)) if x) or None
@@ -139,8 +154,21 @@ def verify(output, sources, laws=()):
         if why:
             dropped.append({"claim": c, "why": why})
         else:
-            kept.append({"text": they_say(text) if from_other_side(src) else text, "source": c["source"], "chunk": src["id"], "doc": src["doc"], "quote": q,
-                         "where": src.get("label", "").strip(" []"), "version": src.get("eff_from"),
-                         "superseded": src.get("superseded", False), "standing": standing(src), "binding": binding(src),
-                         "scan": src.get("scan"), "author": src.get("author"), "paper_version": src.get("paper_version")})
+            kept.append(
+                {
+                    "text": they_say(text) if from_other_side(src) else text,
+                    "source": c["source"],
+                    "chunk": src["id"],
+                    "doc": src["doc"],
+                    "quote": q,
+                    "where": src.get("label", "").strip(" []"),
+                    "version": src.get("eff_from"),
+                    "superseded": src.get("superseded", False),
+                    "standing": standing(src),
+                    "binding": binding(src),
+                    "scan": src.get("scan"),
+                    "author": src.get("author"),
+                    "paper_version": src.get("paper_version"),
+                }
+            )
     return kept, dropped

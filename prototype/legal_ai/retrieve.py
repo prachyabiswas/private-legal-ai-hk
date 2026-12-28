@@ -1,6 +1,7 @@
 """Hybrid retrieval: dense cosine + BM25 (English words, Chinese bigrams), fused with RRF, both kept in memory.
 Hong Kong ordinance names and chapter numbers in a question narrow the law search to those chapters.
 """
+
 import hashlib
 import math
 import re
@@ -15,15 +16,25 @@ from .ingest import CITE_RE, cite_key
 # "Cap. 71", "Cap 71", "第71章", but not "a cap 15% of the price"
 CAP_EXPLICIT_RE = re.compile(r"\b(?:Cap\.?|CAP\.?|cap\.)\s*(\d+[A-Za-z]{0,2})\b(?!\s*(?:%|per\s?cent))|第\s*(\d+[A-Z]{0,2})\s*章")
 ORDINANCE_NAME_TO_CAP = {
-    "control of exemption clauses": "71", "管制免責條款條例": "71",
-    "sale of goods ordinance": "26", "售賣貨品條例": "26", "貨品售賣條例": "26",
-    "winding up and miscellaneous provisions": "32", "清盤及雜項條文": "32",
-    "employment ordinance": "57", "僱傭條例": "57",
-    "arbitration ordinance": "609", "仲裁條例": "609",
-    "rights of third parties": "623", "第三者權利": "623",
-    "companies ordinance": "622", "公司條例": "622",
-    "trade marks ordinance": "559", "商標條例": "559",
-    "personal data (privacy)": "486", "個人資料(私隱)條例": "486",
+    "control of exemption clauses": "71",
+    "管制免責條款條例": "71",
+    "sale of goods ordinance": "26",
+    "售賣貨品條例": "26",
+    "貨品售賣條例": "26",
+    "winding up and miscellaneous provisions": "32",
+    "清盤及雜項條文": "32",
+    "employment ordinance": "57",
+    "僱傭條例": "57",
+    "arbitration ordinance": "609",
+    "仲裁條例": "609",
+    "rights of third parties": "623",
+    "第三者權利": "623",
+    "companies ordinance": "622",
+    "公司條例": "622",
+    "trade marks ordinance": "559",
+    "商標條例": "559",
+    "personal data (privacy)": "486",
+    "個人資料(私隱)條例": "486",
 }
 
 
@@ -39,7 +50,9 @@ def detect_authorities(question):
     return detect_chapters(question) | {cite_key(m) for m in CITE_RE.finditer(q)}
 
 
-FILLER = set("a an the of to for on in is be by or and can must when who what how that it its his her with against from does do not as at".split())
+FILLER = set(
+    "a an the of to for on in is be by or and can must when who what how that it its his her with against from does do not as at".split()
+)
 
 
 def stem(w):
@@ -54,7 +67,7 @@ def tok(s):
     s = unicodedata.normalize("NFKC", s).lower()
     out = [stem(w) for w in re.findall(r"[a-z0-9]+", s) if w not in FILLER]
     for run in re.findall(r"[\u4e00-\u9fff]+", s):
-        out += [run[i:i + 2] for i in range(len(run) - 1)] if len(run) > 1 else [run]
+        out += [run[i : i + 2] for i in range(len(run) - 1)] if len(run) > 1 else [run]
     return out
 
 
@@ -76,13 +89,14 @@ class BM25:
         for t in tok(q):
             if t in self.post:
                 i, tf = self.post[t]
-                idf = math.log(1 + (self.N - len(i) + .5) / (len(i) + .5))
+                idf = math.log(1 + (self.N - len(i) + 0.5) / (len(i) + 0.5))
                 out[i] += idf * tf * (self.k1 + 1) / (tf + self.len_norm[i])
         return out
 
 
 class HashEmbedder:
     """Offline stand-in for tests. Never use it for reported numbers."""
+
     name = "hash (test stand-in)"
 
     def __init__(self, dim=256):
@@ -105,13 +119,15 @@ def batch_for(model):
 
 class BGEEmbedder:
     """Real multilingual embedder. The lock is needed: Hugging Face fast tokenizers fail when threads share them."""
+
     # Law below this similarity is not about the question. In the benchmark, every law that a question needs has 0.65 or more, and
     # the winding-up rules that answered a question about a hearing officer have 0.56. Law questions of our own go down to 0.61.
     law_limits = {"BAAI/bge-m3": 0.6}
 
     def __init__(self, model_name="BAAI/bge-m3"):
         from sentence_transformers import SentenceTransformer
-        self.law_limit = self.law_limits.get(model_name)            # another model has other numbers: measure it first
+
+        self.law_limit = self.law_limits.get(model_name)  # another model has other numbers: measure it first
         self.name, self.model, self._lock = model_name, SentenceTransformer(model_name), threading.Lock()
 
     def encode(self, texts):
@@ -122,6 +138,7 @@ class BGEEmbedder:
 class CrossEncoderReranker:
     def __init__(self, model_name="BAAI/bge-reranker-v2-m3"):
         from sentence_transformers import CrossEncoder
+
         self.model_name, self.model, self._lock = model_name, CrossEncoder(model_name), threading.Lock()
 
     def rerank(self, query, hits, top_k):

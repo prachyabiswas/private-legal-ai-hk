@@ -1,0 +1,47 @@
+name: tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.10", "3.12", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: bash
+        working-directory: prototype
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-dependency-glob: prototype/uv.lock
+      - name: Install what uv.lock says
+        run: uv sync --locked --extra ocr --extra dev
+      - name: Style
+        run: |
+          uv run --no-sync ruff check ..
+          uv run --no-sync ruff format --check ..
+      - name: All tests
+        run: uv run --no-sync python -m pytest -q
+
+      # once is enough: these check the data, not the computer
+      - name: The dataset, and the smoke test
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -q -y poppler-utils
+          uv run --no-sync python ../dataset/tools/setup_timestamps.py
+          uv run --no-sync python ../dataset/tools/check_dataset.py
+          uv run --no-sync python ../dataset/tools/export_csv.py --check
+          uv run --no-sync python ../dataset/tools/smoke_with_prototype.py --out-dir "$RUNNER_TEMP/smoke"

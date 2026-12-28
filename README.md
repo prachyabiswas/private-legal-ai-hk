@@ -1,5 +1,7 @@
 # private-legal-ai-hk
 
+[![tests](https://github.com/prachyabiswas/private-legal-ai-hk/actions/workflows/tests.yml/badge.svg)](https://github.com/prachyabiswas/private-legal-ai-hk/actions/workflows/tests.yml)
+
 A private AI assistant for a Hong Kong law firm. It answers in English and Traditional Chinese from one client matter's files and from Hong Kong law, shows the exact quote behind every claim, and runs with the network off.
 
 This is a working prototype with its test dataset and a four-page design note. It is not legal advice, and it holds no real client data.

@@ -4,8 +4,8 @@
   python3 tools/count_again.py --check    # also compares it with README.md. Exit code 1 if a line differs
 
 The answers are in benchmark_results/raw_results.jsonl and never change. The rules are those of run_full_benchmark.py. Code cannot see
-whether an answer names an old value as old, or takes a figure from another client. So a person read the answers, and
-benchmark_results/hand_check.csv holds each verdict that differs from the code. It counts for "Correct answers" and for "Right before
+whether an answer names an old value as old, or takes a figure from another client. So benchmark_results/hand_check.csv holds the verdict
+of a reader for each answer where it differs from the code. It counts for "Correct answers" and for "Right before
 and after a lawyer moves or a client withdraws".
 """
 

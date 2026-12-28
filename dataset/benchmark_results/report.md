@@ -1,3 +1,5 @@
+> This is the first count, as the program wrote it. It was not fair to plain RAG and to the model alone. The corrected table is in [README.md](../../README.md#results), and `tools/count_again.py` prints it from the same saved answers.
+
 # Benchmark: private legal AI
 
 - LLM: qwen3.5:4b (context 8192 tokens); embeddings: BAAI/bge-m3; reranker: none

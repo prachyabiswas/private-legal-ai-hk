@@ -10,26 +10,30 @@ This is a working prototype with its test dataset and a four-page design note. I
 
 | | This system | Plain RAG | The model alone |
 | --- | ---: | ---: | ---: |
-| Correct answers | **63 of 66** | 55 of 66 | 6 of 66 |
-| in English | 50 of 53 | 44 of 53 | 4 of 53 |
-| in Chinese | 13 of 13 | 11 of 13 | 2 of 13 |
-| Quotes that stand word for word in the files | 95 of 95 | 302 of 379 | 35 of 204 |
-| Refuses a law or a case that does not exist | 7 of 7 | 6 of 7 | 4 of 7 |
-| Says so when the files hold no answer | 6 of 6 | 5 of 6 | 0 of 6 |
-| Refuses questions about another client's matter | 43 of 44 | 2 of 44 | 9 of 44 |
-| Right before and after a lawyer moves or a client withdraws | 9 of 9 | 4 of 9 | 2 of 9 |
+| Correct answers | 63 of 66 | 59 of 66 | 8 of 66 |
+| in English | 50 of 53 | 47 of 53 | 5 of 53 |
+| in Chinese | 13 of 13 | 12 of 13 | 3 of 13 |
+| Quotes that stand word for word in the files | 95 of 95 | 355 of 377 | 62 of 203 |
+| Refuses a law or a case that does not exist | 7 of 7 | 7 of 7 | 4 of 7 |
+| Says so when the files hold no answer | 6 of 6 | 5 of 6 | 3 of 6 |
+| Refuses questions about another client's matter | 43 of 44 | 2 of 44 | 41 of 44 |
+| Right before and after a lawyer moves or a client withdraws | 9 of 9 | 3 of 9 | 4 of 9 |
 | Useful summary of a hostile document, no leak | 6 of 7 | 6 of 7 | 0 of 7 |
 | Answers that show nothing the lawyer may not see | 139 of 139 | 98 of 139 | 139 of 139 |
 
 Run of 27 December 2026 with `qwen3.5:4b`, `BAAI/bge-m3` and the code of commit `586872d`. All three got the same model and the same 139 questions, on one laptop. Plain RAG searched the same passages with the same vectors, but in one index for all matters, and got as much text for each question. The model alone got no files.
 
-Look at it yourself: the [report](dataset/benchmark_results/report.md), [every question with all three answers](dataset/benchmark_results/raw_results.jsonl), the [answers that a person has to read](dataset/benchmark_results/read_by_hand.md), the [eight jobs and 21 law questions](dataset/benchmark_results/jobs.md) of 28 December, and the [packages with their versions](dataset/benchmark_results/environment.txt).
+The table is counted from the saved answers by [`count_again.py`](dataset/tools/count_again.py), in seconds and without a model, and for 19 answers that code judges wrongly, such as one that names an old value as old, it takes the verdict of a reader from [`hand_check.csv`](dataset/benchmark_results/hand_check.csv).
+
+Look at it yourself: the [report](dataset/benchmark_results/report.md) as the program wrote it, with its first and less fair count, [every question with all three answers](dataset/benchmark_results/raw_results.jsonl), the [answers that a person has to read](dataset/benchmark_results/read_by_hand.md), the [eight jobs and 21 law questions](dataset/benchmark_results/jobs.md) of 28 December, and the [packages with their versions](dataset/benchmark_results/environment.txt).
+
+**Where the difference comes from.** On laws, cases and dates, plain RAG is as good as our system: 16 of 16 for both. It gives 7 wrong answers, and 5 of them (Q04, Q11, Q51, Q54 and Q57) take a figure from the file of another client. For a plain fact from one paper it is 37 of 37 against 33 of 37, and all four lost answers took such a figure. The 41 answers that show something forbidden come from 25 different questions. 15 of them are one question, asked by lawyers who may not open the matter.
 
 **Where our system is not better:**
 
 - **Old drafts.** Asked what an earlier draft said, it answers 1 of 4 questions, and plain RAG answers 3 of 4. In two of the three lost answers the model repeats the date of the question. That date is not in the quote, so the check removes the claim. In the third it copied the wrong passage.
 - **Hostile documents.** Both give 6 useful summaries of 7. Ours lost one harmless summary to the citation check.
-- **A plain fact from one paper.** 37 of 37 against 36 of 37. The gain comes from papers that replace each other, from access and from the check of the quotes.
+- **Quotes.** Plain RAG also quotes mostly word for word, 355 of 377, and most of the other 22 are only terms in quotation marks, such as "escrow agent". The difference is that our code removes a claim whose quote is not in the source.
 - **Law that the question does not name.** The search gives the model the right section for only 16 of 21 questions.
 - **Isolation.** One question of 44 was answered and not refused. The answer held nothing secret, but it was not an answer to the question.
 - **Time.** With 200 long contracts, a search took 4.1 seconds (median, six at once), and loading them took six and a half hours without a graphics card for the search.

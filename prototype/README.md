@@ -20,27 +20,28 @@ With uv, put `uv run` in front of each `python3` on this page. The packages come
 | always | the assistant without a model | cryptography, numpy, pdfplumber |
 | `ocr` | reads scans, with the network off | rapidocr, onnxruntime |
 | `models` | the search with the real embedding model | sentence-transformers |
-| `dev` | tests, style and the offline proof | pytest, psutil, ruff |
+| `web` | the page in the browser, and Word files | starlette, uvicorn, python-docx |
+| `dev` | tests, style and the offline proof | pytest, psutil, ruff, httpx2 |
 
-`uv sync --extra ocr --extra dev` or `pip install ".[ocr,dev]"` takes only the parts that you name. `uv.lock` holds the exact version of every package for Windows and Linux, and `requirements.txt` is made from it. On Python 3.12 and newer, the packages in this table have the versions of the benchmark. Python 3.10 and 3.11 get an older numpy, and 3.10 also an older pdfplumber and onnxruntime, because the new ones do not support it.
+`uv sync --extra ocr --extra web --extra dev` or `pip install ".[ocr,web,dev]"` takes only the parts that you name. The tests need `web` too. `uv.lock` holds the exact version of every package for Windows and Linux, and `requirements.txt` is made from it. On Python 3.12 and newer, the packages in this table have the versions of the benchmark. Python 3.10 and 3.11 get an older numpy, and 3.10 also an older pdfplumber and onnxruntime, because the new ones do not support it.
 
 ## Install on a server without internet
 
 Use a computer with a network that has the same operating system, processor and Python version as the server. There, in this folder:
 
 ```bash
-pip wheel -w wheels -c requirements.txt ".[ocr,models,dev]"
+pip wheel -w wheels -c requirements.txt ".[ocr,models,web,dev]"
 ```
 
 `wheels` now holds the assistant and every package it needs. On Linux, `models` brings the libraries for a graphics card, which take several GB. Copy this repository, with `wheels` in it, to the server. There, in this folder:
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate       # Windows: py -m venv .venv; .venv\Scripts\activate
-pip install --no-index --find-links wheels "private-legal-ai-hk[ocr,models,dev]"
+pip install --no-index --find-links wheels "private-legal-ai-hk[ocr,models,web,dev]"
 python3 demo.py --embedder hash --llm none
 ```
 
-`--no-index` means that pip never asks the internet: if a file is missing, it stops. We tried this on 28 December 2026 on Windows with Python 3.14, without `models`. The two models are not packages: copy the folders of Ollama and Hugging Face from the computer with the network too, and set `OLLAMA_MODELS` and `HF_HOME` to them, as shown [below](#prove-that-it-runs-offline).
+`--no-index` means that pip never asks the internet: if a file is missing, it stops. We tried this on 28 December 2026 on Windows with Python 3.14, without `models` and before `web` was added. The two models are not packages: copy the folders of Ollama and Hugging Face from the computer with the network too, and set `OLLAMA_MODELS` and `HF_HOME` to them, as shown [below](#prove-that-it-runs-offline).
 
 The installation also gives the command `legal-ai`, which is the same as `python3 demo.py`. Outside this folder it needs `--dataset`.
 
@@ -64,6 +65,8 @@ cd ../dataset
 python3 tools/run_full_benchmark.py --per-type 2 --skip-scale    # a short trial first
 python3 tools/run_full_benchmark.py --concurrency 6              # the full benchmark
 ```
+
+`python3 demo.py --dataset ../dataset --web` opens the page in the browser too, on http://127.0.0.1:8000/. The commands of the terminal work at the same time, on the same matters. `--port` takes another port, and `--no-browser` only prints the address.
 
 The demo loads the model before the first question and says how long that took. The model server must run on this computer: `--host` refuses any other address, and a proxy is never used.
 
@@ -209,7 +212,7 @@ A link to the HR list, and sign-in. They are in the design note only.
 | --- | --- | --- |
 | R1 house style | A fixed template per team, approved style notes, and a practice pack that code learns from the closed matters. A habit enters the pack only if matters of two different clients show it, it passes the check of the notes, and the partner approved it. The model gets the words for the parties and at most six terms, only those that the question or its passages are about. The partner of the team approves each note. Code refuses a note with an amount, a percentage, a date, a party or a company, or with words copied from a file of that matter. Notes are used only inside their team, and never from a matter that conflicts with any matter that the lawyer has ever opened | `App.add_style`, `App.add_closed`, `App.approve_pack`, `practice_pack.py` |
 | R2 withdrawal | Each matter, and the style learned from it, has its own key, locked with a master key. Erasing makes a new master key for the other matters and destroys the old one, so older backups do not open. It removes access, key, data, the learned style and habits, and the copies in memory and in the cache. Then every file in the run folder, the key folder and the cache is searched for leftovers, and a deletion certificate is written. A withdrawn matter is never loaded again, also after a restart. A withdrawal that was cut off is finished at the next start. Access is checked before the search, the sources, the model and the answer, so an answer still being written when access ends is withheld. The gate remembers every matter a lawyer has opened, so a change of team cannot lead to the opposing side. A new conflict closes both matters to a lawyer who has opened both, until risk.partner decides. After a withdrawal the running answers finish, new questions wait, and the model is unloaded and loaded again. The certificate says whether that worked | `App.revoke`, `App.ask`, `App.add_conflict`, `App.decide`, `gate.py`, `erase.py`, `llm.forget`, `crypto_store.py` |
-| R3 offline | Everything talks to 127.0.0.1 only. Any other address of the model server is refused, and a proxy is never used. `offline_proof.py` checks it with the network off | `llm.py`, `page_view.py`, `offline_proof.py` |
+| R3 offline | Everything talks to 127.0.0.1 only. Any other address of the model server is refused, and a proxy is never used. `offline_proof.py` checks it with the network off | `llm.py`, `page_view.py`, `web.py`, `offline_proof.py` |
 | R4 proof | The quote must be word for word in the source, except for capital letters and the form of quotation marks. Every amount, date, time limit and other number of a claim must be inside that same quote, compared by value in English and Chinese. Every law, case, section and clause it names must belong to the quoted source. If a claim fails, the model is asked once more, with the reasons, and the new claims pass the same check. There is no second repair, and none when the question names a law, a section or a case that is not held. The log is hash-chained and signed, and holds no client text or file names. Only risk.partner and the partner of the team open a record. For each passage it keeps the document number, clause, date and a keyed fingerprint, so a request can still be explained after a withdrawal. The question and the answer are sealed under the key of the matter and go with it | `verify.py`, `values.py`, `names.py`, `llm.ollama_repair`, `audit.py` |
 | R5 hostile files | White and tiny type in a PDF is set aside. Scans are read in memory, so no picture of a page is ever written to the disk. Each source says that it came from a scan, and UNCERTAIN if a line has a score below 0.85. A paper or a page that cannot be read stays in the version list as NOT READ, and every answer on that matter names it. Document text cannot leave its source block. Instructions in documents raise a warning. Dates come from the text and not the file. Old drafts are left out unless asked for, and then marked. Contracts are cut by clause. A version list says who wrote each paper: code puts "The other side says:" in front of the other side's claims, and only a signed or confirmed paper is shown as binding | `seed.py`, `ingest.py`, `llm.py` |
 
@@ -217,17 +220,18 @@ A link to the HR list, and sign-in. They are in the design note only.
 
 - The notes of the jobs are drafts of a small model. Every quote in our trial was real, but some lines read it wrongly: one saw "unlimited exposure" where the clause sets a cap, and one took the section on long service payment for severance payment. Each line must have a quote, so now and then the model takes one that does not fit.
 - `/show` finds a quote by comparing its letters with those of the page. If a sentence runs over a page header, no place can be marked, and the text is shown instead. That was so for 4 of 138 sentences in two contracts.
+- The page in the browser has no password and no TLS. It answers only on 127.0.0.1, and only to a page that it sent itself. A saved Word file is outside this system: the deletion certificate counts those files, but this program cannot delete them.
 - Whoever may see the page of `/show` can take a picture of it. It goes blank within about two seconds after the access ends, or when the browser asks next.
 - The table of events holds only full dates. "Early March" or "within 14 days" is not in it.
 
 - Code recognises a question about the whole firm, all clients or other matters by its words. An unusual wording can get through. It then finds only the open matter, but the lawyer could take that figure for the one of the firm.
 - The checks prove that a quote is real. They do not prove that the sentence around it reads the law correctly. A claim that says the opposite of its quote, such as "No notice is needed", passes.
-- A withdrawal waits up to 5 minutes for the running answers. If one takes longer, or the model server does not confirm that it is empty, the certificate says that the server must be restarted. With Ollama on a laptop, a withdrawal took 11 and 14 seconds, because the model is loaded again.
+- A withdrawal waits up to 5 minutes for the running answers. If one takes longer, or the model server does not confirm that it is empty, the certificate says that the server must be restarted. With Ollama on a laptop, a withdrawal took 11 to 24 seconds, because the model is loaded again. The search for leftovers holds everything else back for some seconds, and an open page covers itself in that time.
 - The repair helps when the quote is too short: in a test with ten quotes cut off before the amount, all ten were repaired. It helps less when the small model repeats a date of the question that is not in the quote. Then the claim is lost, and the lawyer sees the sources only.
 - When the computer has too little free memory, Ollama fails to load the model (HTTP error 500). The program waits five seconds and tries once more. If that fails too, the demo says so and the sources stay on the screen. Close other programs and ask again.
 - An answer that is stopped with Ctrl+C is never shown, but the model writes it to the end.
 - A fingerprint in the log cannot be tested without the key in the key folder. A partner can still test a guess with `/compare`, and each try is logged.
-- There is no sign-in: anyone at the keyboard can use `/as partner.ma`. So the limits of `/who` and `/log` are only as good as that sign-in.
+- There is no real sign-in: anyone at the keyboard can use `/as partner.ma`, or pick that name on the page. So the limits of `/who` and `/log` are only as good as that sign-in.
 - The log cannot protect itself from someone who controls the key folder too. In a copy that was made by hand, nobody can tell whether later records are missing.
 - `/compare` needs the same version of the text reader. If another one was used then, it says so.
 - Users, teams and conflicts are in one file in the key folder. A real system needs sign-in, and the keys on a separate device with a second one as its backup: here, the key folder exists once, and without it nothing opens.

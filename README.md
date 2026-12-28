@@ -6,6 +6,8 @@ A private AI assistant for a Hong Kong law firm. It answers in English and Tradi
 
 This is a working prototype with its test dataset and a four-page design note. It is not legal advice, and it holds no real client data.
 
+![The page in the browser: a question and its answer on the left, the page of the paper with the marked quote on the right](docs/page-answer.png)
+
 ## Results
 
 | | This system | Plain RAG | The model alone |
@@ -74,16 +76,18 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Access | Checked before the search, before the sources are shown, before the model starts and before the answer is shown. The access of each lawyer and every matter that he or she ever opened are saved and are still there after a restart |
 | Change of team | Ends the session at once and withholds an answer that is being written. Nothing of the old team is in the next prompt, and no style note from a matter against an old one |
 | A conflict found later | Closes both matters at once to every lawyer who has opened both, until the risk partner gives one back |
-| Withdrawal | One key per matter. The files, the index, the style notes and the sealed questions go with it. Every file is then searched for leftovers, and a deletion certificate is written. The matter stays closed for good, also after a restart |
+| Withdrawal | One key per matter. The files, the index, the style notes and the sealed questions go with it. Every file is then searched for leftovers, and a deletion certificate is written. It also counts the Word files that lawyers saved from the matter, because this program cannot delete them. The matter stays closed for good, also after a restart |
 | Backups | Each withdrawal makes a new master key, so older backups do not open. A new backup is made at once |
-| Model server | After a withdrawal the model is unloaded and loaded again, because the server keeps the last prompts in its memory. With Ollama on a laptop, the whole withdrawal took 11 and 14 seconds |
+| Model server | After a withdrawal the model is unloaded and loaded again, because the server keeps the last prompts in its memory. With Ollama on a laptop, the whole withdrawal took 11 to 24 seconds |
 | Practice pack | The code reads each closed matter once and keeps only its habits, encrypted. It makes the pack again at every start and after every withdrawal, and never writes it to the disk. After a withdrawal the pack is the same, byte for byte, as one made without that matter. A new item waits until the partner approves it with `/pack approve` |
 | Citations | Exact quote, values, laws, cases and clauses checked by code. If a claim fails, the model gets one chance to correct it, and the same check runs again |
 | Version list | Number, date, author and status of each paper. In the demo, `/papers` shows it |
 | Audit | A signed log without client text. It gives the document number, clause, date and a keyed fingerprint of each passage, also after a withdrawal. Only the risk partner and the partner of the team can open a record. After a restart the program notices if the log was cut, changed or deleted |
 | Fixed jobs | `/risk`, `/advice`, `/issues` and `/chronology`. The lawyer picks the job, never the model. The code writes the headings in the form of the team, and each part has a rule for its quote: a contract term must quote an agreement of both sides, "our side" a paper of ours |
 | Table of events | Every sentence with a full date, found by code when the papers are read, also a misread date such as "30 Septernber 2025". With `--overnight` the model shortens the long ones ahead of time |
-| Page beside each quote | `/show` opens the last answer in the browser, with the quote marked on the page of the PDF or the scan. The page comes from this computer only. It goes blank when the access ends |
+| Page in the browser | `--web` opens it beside the terminal, with the same access rules, checks and log. Lawyers ask and write notes there, a partner approves the house style and opens records, and the risk partner withdraws a client, moves a lawyer and decides conflicts. When access ends, an open page empties itself after about two seconds. While a withdrawal keeps the server busy, the page covers itself first. It works only on this computer |
+| Word file | A lawyer can save an answer or a note as a Word file, with its quotes, sources, warnings and audit code. It is made in memory, and the log says who saved it |
+| Page beside each quote | The page in the browser shows it next to the answer. In the terminal, `/show` opens the last answer in the browser, with the quote marked on the page of the PDF or the scan. The page comes from this computer only. It goes blank when the access ends |
 | Law that may fit | If there is no answer, the lawyer sees the next five sections by rank, with their headings. If the question names a law or a case that is not held, the refusal is the answer |
 | Offline proof | [`offline_proof.py`](prototype/offline_proof.py) runs all this with the network off, notes every connection and writes a report. Only 127.0.0.1 is allowed |
 | Quarantine | Invisible text set aside. Scans are read on this computer with RapidOCR, in memory only, and marked at each source. A paper or a page that cannot be read stays in the version list as NOT READ, and every answer says so |
@@ -95,7 +99,7 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Qwen3.8-27B on vLLM | A small model on Ollama, Qwen3.5 4B unless you choose another |
 | Overnight jobs that read long bundles | The model only shortens sentences that code has found |
 | Master key in a key device | Master key in its own folder on disk |
-| HR list and sign-in | Demo commands. Anyone at the keyboard can sign in as anyone |
+| HR list and sign-in | Demo commands and a list of names on the page, without a password. Anyone at the keyboard can sign in as anyone |
 
 ### From prototype to production
 
@@ -103,7 +107,8 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 
 | Part | Now | In production | Why |
 | --- | --- | --- | --- |
-| Sign-in | A demo command. Anyone can be anyone | The directory of the firm, with sessions kept on the server | Access has to end at once, also for someone who is signed in |
+| Sign-in | Still a demo sign-in without a password, in the terminal and on the page. Anyone can be anyone | The directory of the firm, with a real sign-in. The page already keeps its sessions on the server | Access has to end at once, also for someone who is signed in |
+| Connection | The page is served without encryption, on 127.0.0.1 only | TLS, as soon as the page leaves this computer | Without it, anyone on the network can read the answers and take over a session |
 | State | One file for users, teams and conflicts, for one program | A database | Several programs and many users change it at the same time, and a change must be whole or not there |
 | Master key | A folder on the same computer | The key device of the parts list in the design note, with a second one as its backup | Whoever copies the disk must not get the key |
 | Model server | Ollama | vLLM | It is made for many requests at the same time, and it runs the larger model of the design |
@@ -118,6 +123,12 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 git clone https://github.com/prachyabiswas/private-legal-ai-hk
 cd private-legal-ai-hk/prototype
 uv run --extra ocr demo.py --embedder hash --llm none --fresh
+```
+
+**The page in the browser** starts with one line, and the commands of the terminal work at the same time:
+
+```bash
+uv run --extra ocr --extra web demo.py --web --embedder hash --llm none --fresh
 ```
 
 **With pip.** You need Python 3.10 to 3.14, and on Ubuntu the system package `python3-venv`:
@@ -136,7 +147,9 @@ py -m venv .venv; .venv\Scripts\python -m pip install -c requirements.txt -e ".[
 .venv\Scripts\python demo.py --embedder hash --llm none --fresh
 ```
 
-To run the tests: `uv run --extra ocr --extra dev pytest -q`. With pip, install `".[ocr,dev]"` and run `python -m pytest -q` in the same environment. They take 3 to 20 minutes.
+With pip, install `".[ocr,web]"` for the page, and add `--web` to the last line.
+
+To run the tests: `uv run --extra ocr --extra web --extra dev pytest -q`. With pip, install `".[ocr,web,dev]"` and run `python -m pytest -q` in the same environment. They take 3 to 20 minutes.
 
 `--fresh` starts from zero. It deletes the demo's own three folders in your home folder: `legal-ai-demo`, `legal-ai-keys` and `legal-ai-backup`. Leave it out, and the demo goes on where it ended.
 
@@ -166,13 +179,19 @@ What is the current indemnity cap?
 
 The first question shows its sources and then a quote. `/show` opens it in the browser. `/risk` writes a note in the form of the M&A team. Without a model it fills only the clause. `/papers` shows who wrote each paper and whether it binds. `/during` moves the lawyer while his answer is being written, so the answer is withheld. After the move, after the new conflict and after the withdrawal, the same question is refused. The grant is refused too, because M-2025-021 conflicts with his old matter. `/revoke` prints the deletion certificate. `/log` shows a partner only the records of the own team. To see the record of the first question, type `/audit` and the code that stood under its answer. Type `/quit` and start again without `--fresh`: M-2025-014 is still refused.
 
+On the page, sign in as edward.tam in one window and as risk.partner in a second one. Ask the first question on the left, and move him to Dispute Resolution under People on the right: his page empties itself.
+
+![Two windows side by side after a withdrawal: the page of the lawyer is empty, and the risk partner reads the deletion certificate](docs/page-withdrawal.png)
+
+Both pictures on this page were made with the matters of this repository and with `qwen3.5:4b`.
+
 To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 ## What has been tested
 
 | | Status |
 | --- | --- |
-| Automated tests | 662 of 662 pass on Windows with Python 3.14. After every push, GitHub runs them on Python 3.10, 3.12 and 3.14, on Windows and on Ubuntu |
+| Automated tests | 721 of 721 pass on Windows with Python 3.14. After every push, GitHub runs them on Python 3.10, 3.12 and 3.14, on Windows and on Ubuntu |
 | Search, with the real embedding model | the passage with the answer found for 66 of 66 questions. The right section found for 16 of 21 law questions that do not name the law. For the other 5 it is in the list of law that may fit, but the lawyer sees that list only if there is no answer: in 2 of these 5 |
 | Practice pack after a withdrawal | the same, byte for byte, as a pack made without that matter, for each of the 10 closed matters |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
@@ -184,9 +203,10 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 | The one repair | needed for 10 of 139 questions, median 3.4 seconds. Of 8 claims that failed the check it saved 3 |
 | Time of one question | search 0.25 seconds, answer 5.3 seconds (medians, one user). Six at once: median 16.5 seconds, and 95% within 27.9 |
 | Withdrawal with a real model | 9.7 seconds, because the model server empties its memory |
+| The page in the browser with a real model | sources after 0.9 to 1.9 seconds, answers to questions after 5 to 8 seconds, or 8 to 21 when the model server is set up for six at once, and a withdrawal in 21 to 24 seconds. One person in Chrome on the same laptop, on 28 December 2026. This was a trial, not a benchmark |
 | Eight jobs, two for each team | 2 to 20 seconds each, and a chronology at once. Every quote is real, but some lines read their quote wrongly. This was a trial, not a benchmark |
 
-The rows with a real model are the run of 27 December 2026 behind the [results](#results) above, on a laptop with an RTX 3050 and 6 GB. The jobs, the page beside a quote and the offline proof came later. They do not change what the first request of a plain question sends to the model: a test compares the messages of ten core questions, letter for letter, with those of the benchmark. One change since then can only let more true quotes through: the check no longer minds whether an apostrophe is straight or curly. Answers can differ a little from run to run.
+The rows with a real model are the run of 27 December 2026 behind the [results](#results) above, on a laptop with an RTX 3050 and 6 GB. The jobs, the page in the browser and the offline proof came later. They do not change what the first request of a plain question sends to the model: a test compares the messages of ten core questions, letter for letter, with those of the benchmark. One change since then can only let more true quotes through: the check no longer minds whether an apostrophe is straight or curly. Answers can differ a little from run to run.
 
 The speed and memory figures in the design note are for a server. They are calculations, not measurements. To measure on your own computer, use `dataset/tools/run_full_benchmark.py`.
 
@@ -250,7 +270,7 @@ python3 tools/smoke_with_prototype.py    # access rules and search on every ques
 ```
 prototype/     the assistant, its demo and its tests, one file for each module. pyproject.toml and uv.lock say what it needs
 dataset/       the CSV files, the source files and the scripts that build and check them
-docs/          the design note and the architecture picture
+docs/          the design note, the architecture picture and two pictures of the page
 ```
 
 ## Limits
@@ -259,6 +279,9 @@ docs/          the design note and the architecture picture
 - Ollama itself asks ollama.com for model recommendations when it starts with the network on. It sends no client text, and `OLLAMA_NO_CLOUD=1` stops it.
 - The prototype keeps its keys and the access of the lawyers in files of one folder. A real system needs sign-in, a database and a separate key device.
 - **Client text can reach the page file.** Windows can write parts of the memory to its page file, and with them client text. Our search for leftovers after a withdrawal does not look there. On the server of the firm, swap stays off, or it is encrypted with a key that is new at every start. On a Windows laptop, run `fsutil behavior set encryptpagingfile 1` as administrator and restart.
+- **A saved Word file is outside this system.** After a withdrawal the firm has to delete it by hand. The deletion certificate says how many there are, and the log says who saved them.
+- What is on the screen can be photographed. Between the end of an access and the empty or covered page, up to about three seconds pass.
+- The automated tests ask the server of the page, but open no browser. Outside the tests, we went through every page in Chrome and Edge on Windows.
 - The three judgments are invented. There are no real ones, so real case law is not tested.
 - The contracts are American. They add volume and realistic drafting, not Hong Kong law.
 - 10 of the 48 contract questions already show the answer in the contract's title. They test search, not reading.
@@ -266,7 +289,7 @@ docs/          the design note and the architecture picture
 
 ### Known weak points in the code
 
-- The class `App` in [`app.py`](prototype/legal_ai/app.py) has 75 methods. It holds the request, the withdrawal, the style and the audit together, and should be split.
+- The class `App` in [`app.py`](prototype/legal_ai/app.py) has 84 methods. It holds the request, the withdrawal, the style and the audit together, and should be split.
 - No function has type hints yet, so no tool can check the types.
 
 ## Licences and credit

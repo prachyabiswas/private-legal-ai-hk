@@ -88,14 +88,16 @@ function end(why = "Your access has ended.") {
   clear();
   $("top").hidden = true;
   document.title = "Access ended";
-  main.append(el("div", { class: "ended" }, el("h1", {}, why), el("p", {}, `${writing ? "The answer that was being written is not shown. " : ""}Nothing of the matter is on this page any more.`), button("Sign in again", "do", signIn)));
+  main.append(el("div", { class: "ended" }, el("h1", { tabindex: "-1" }, why), el("p", {}, `${writing ? "The answer that was being written is not shown. " : ""}Nothing of the matter is on this page any more.`), button("Sign in again", "do", signIn)));
+  main.querySelector("h1").focus();
 }
 function shut(matter) {
   const writing = Boolean(asking);
   me.matter = null;
   clear();
   bar(null);
-  main.append(el("div", { class: "ended" }, el("h1", {}, `${matter} is closed to you now.`), el("p", {}, `${writing ? "The answer that was being written is not shown. " : ""}Nothing of it is on this page any more.`), button("Choose another matter", "do", choose)));
+  main.append(el("div", { class: "ended" }, el("h1", { tabindex: "-1" }, `${matter} is closed to you now.`), el("p", {}, `${writing ? "The answer that was being written is not shown. " : ""}Nothing of it is on this page any more.`), button("Choose another matter", "do", choose)));
+  main.querySelector("h1").focus();
 }
 
 // ---- sign-in, and the choice of a matter ----
@@ -156,19 +158,20 @@ async function desk(matter) {
   clear();
   bar(matter, me.team);
   let job = "";
-  const words = el("textarea", { rows: 2, "aria-label": "Question or clause", placeholder: JOBS[""][1] }), old = el("input", { type: "checkbox" });
-  const oldLine = el("label", { class: "check" }, old, "Include old drafts"), go = button("Ask", "do", () => send());
+  const words = el("textarea", { rows: 2, "aria-label": "Question or clause", placeholder: JOBS[""][1] }), old = el("input", { type: "checkbox" }), chinese = el("input", { type: "checkbox" });
+  const oldLine = el("label", { class: "check" }, old, "Include old drafts"), chineseLine = el("label", { class: "check" }, chinese, "In Chinese (中文)"), go = button("Ask", "do", () => send());
   const jobs = Object.entries(JOBS).map(([key, [name]]) => button(name, "", () => {
     job = key;
     jobs.forEach((b, i) => b.setAttribute("aria-pressed", Object.keys(JOBS)[i] === job));
     words.placeholder = JOBS[job][1];
     words.parentNode.firstChild.hidden = !JOBS[job][1];
     oldLine.hidden = Boolean(job);
+    chineseLine.hidden = Boolean(JOBS[job][1]);   // with words of the lawyer, their language counts
     go.textContent = job ? `Write the ${JOBS[job][0].toLowerCase()}` : "Ask";
   }));
-  const said = el("div"), paper = el("section", { id: "paper", "aria-label": "Page of the paper" });
+  const said = el("div"), paper = el("section", { id: "paper", tabindex: "0", "aria-label": "Page of the paper" });
   words.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
-  main.append(el("div", { class: "desk" }, el("section", {}, el("div", { class: "jobs" }, jobs), el("div", { class: "ask" }, words, go), oldLine, said), paper));
+  main.append(el("div", { class: "desk" }, el("section", {}, el("div", { class: "jobs" }, jobs), el("div", { class: "ask" }, words, go), oldLine, chineseLine, said), paper));
   jobs[0].click();
   papers(paper, x.papers);
   words.focus();
@@ -179,13 +182,13 @@ async function desk(matter) {
     papers(paper, x.papers);
     go.disabled = true;
     const mine = asking = new AbortController();
-    try { await answer(said, paper, x.papers, { question: JOBS[job][1] ? words.value : "", job, old: old.checked && !job }, mine); }
+    try { await answer(said, paper, x.papers, { question: JOBS[job][1] ? words.value : chinese.checked ? "中文" : "", job, old: old.checked && !job }, mine); }
     finally { if (asking === mine) asking = null; go.disabled = false; clearInterval(timer); }
   });
 }
 function papers(paper, list) {
   paper.replaceChildren(el("h2", {}, "Papers of this matter"), el("table", {}, el("thead", {}, el("tr", {}, ["No.", "Paper", "Date", "Status"].map((h) => el("th", {}, h)))),
-    el("tbody", {}, list.map((p) => el("tr", {}, el("td", {}, String(p.number)), el("td", { class: "wide" }, p.name, p.unread ? el("div", { class: "soft" }, p.unread) : null), el("td", {}, day(p.date)), el("td", {}, badges(p.badges)))))));
+    el("tbody", {}, list.map((p) => el("tr", {}, el("td", {}, String(p.number)), el("td", { class: "wide" }, p.name, p.unread ? el("div", { class: "soft" }, p.unread) : null), el("td", { class: "day" }, day(p.date)), el("td", {}, badges(p.badges)))))));
 }
 async function answer(said, paper, list, question, mine) {
   let r;
@@ -230,14 +233,14 @@ async function answer(said, paper, list, question, mine) {
   }
 }
 const box = (words, kind = "", ...more) => el("div", { class: `box ${kind}` }, el("p", {}, words), ...more);
-const sources = (list) => el("ul", { class: "sources" }, list.map((s) => el("li", {}, el("div", {}, el("div", { class: "name" }, (s.number ? `${s.number}. ` : "") + s.name), el("div", { class: "soft" }, [s.places.join(", "), day(s.date)].filter(Boolean).join(". "))), el("div", {}, badges(s.badges)))));
+const sources = (list) => el("ul", { class: "sources" }, list.map((s) => el("li", {}, el("div", {}, el("div", { class: "name" }, (s.number ? `${s.number}. ` : "") + s.name), el("div", { class: "soft" }, [...s.places, day(s.date)].join(", "))), el("div", {}, badges(s.badges)))));
 
 function show(said, paper, list, x) {
   const claims = [], open = attempt(async (n) => {
     claims.forEach((c, i) => c.setAttribute("aria-current", i === n));
     await beside(paper, list, x.claims[n], n);
   });
-  const claim = (c, n) => claims[n] = el("button", { type: "button", class: "claim", onclick: () => open(n) }, el("div", { class: "text" }, c.date ? `${c.date}: ` : "", c.text), el("div", { class: "quote" }, el("mark", {}, c.quote)), el("div", { class: "from" }, `${c.source}. ${day(c.dated)}`), badges(c.badges));
+  const claim = (c, n) => claims[n] = el("button", { type: "button", class: "claim", onclick: () => open(n) }, el("div", { class: "text" }, c.date ? `${c.date}: ` : "", c.text), el("div", { class: "quote" }, el("mark", {}, c.quote)), el("div", { class: "from" }, `${c.source}, ${day(c.dated)}`), badges(c.badges));
   said.append(el("h2", { class: "gap" }, x.note ? x.note.title[0] + x.note.title.slice(1).toLowerCase() : "Answer"));
   if (x.note) said.append(el("p", { class: "soft" }, x.note.whose + "."));
   if (x.message) said.append(box(x.message));
@@ -272,7 +275,12 @@ async function beside(paper, list, claim, n) {
     if (beside.now !== mark) return;
     if (picture) URL.revokeObjectURL(picture);
     picture = URL.createObjectURL(blob);
-    out.push(el("img", { src: picture, alt: `Page ${x.page} with the quote marked` }));
+    const image = el("img", { src: picture, alt: `Page ${x.page} with the quote marked` });
+    const place = () => { image.className = beside.large ? "large" : ""; size.textContent = beside.large ? "Smaller" : "Larger"; paper.scrollTo(beside.large ? image.clientWidth * 0.1 : 0, image.offsetTop - paper.offsetTop + x.top * image.clientHeight - paper.clientHeight / 3); };
+    const size = button("Larger", "plain", () => { beside.large = !beside.large; place(); });
+    out[0].append(size);
+    out.push(image);
+    image.onload = place;
   } else out.push(el("div", { class: "words" }, x.before, el("mark", {}, x.quote), x.after));
   paper.replaceChildren(...out);
   const m = paper.querySelector("mark");
@@ -298,7 +306,7 @@ function room(tabs) {
     place.replaceChildren(fresh);
     await tabs[n](fresh);
   }), { role: "tab" }));
-  main.append(el("div", { class: "room" }, el("div", {}, el("div", { class: "tabs", role: "tablist" }, buttons), place)));
+  main.append(el("div", { class: "room", tabindex: "0" }, el("div", {}, el("div", { class: "tabs", role: "tablist" }, buttons), place)));
   buttons[0].click();
 }
 const again = () => { const tab = document.querySelector(".tabs [aria-selected=true]"); if (tab) tab.click(); };
@@ -322,7 +330,7 @@ async function style(place) {
   place.append(el("h2", { class: "gap" }, "Add a style note"), el("p", { class: "soft" }, "It belongs to one closed matter and goes with it, if that client withdraws."), el("div", { class: "form" }, field("Closed matter", matter), field("Note", text), button("Add the note", "do", add)), found);
 }
 async function records(place) {
-  const x = await ask("records", {}), code = el("input", { placeholder: "First characters of a record" }), one = el("div");
+  const x = await ask("records", {}), code = el("input", { placeholder: "First characters" }), one = el("div");
   const open = attempt(async (c) => { const r = await ask("record", { code: c }); one.replaceChildren(...record(r)); one.scrollIntoView({ block: "start", behavior: "smooth" }); });
   code.onkeydown = (e) => { if (e.key === "Enter") open(code.value.trim()); };
   if (x.warning) place.append(box(x.warning, "stop"));

@@ -9,10 +9,10 @@ import threading
 import time
 
 import pytest
-from helpers import REPO, Q, honest, until
+from helpers import BUNDLE, REPO, Q, honest, until
 from starlette.testclient import TestClient
 
-from legal_ai import web
+from legal_ai import page_view, web
 from legal_ai.ingest import make_chunks as web_chunks
 from legal_ai.web import Web
 
@@ -460,6 +460,13 @@ def test_a_hostile_paper_changes_neither_the_page_nor_the_word_file(site):
     assert quote in words
     for text in (r.text, seen.text, words, *last["claims"][0].values()):
         assert not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\u202a-\u202e\u2066-\u2069\ud800-\udfff]", str(text))
+
+
+def test_the_mark_on_a_page_is_where_the_browser_scrolls_to():
+    data = (BUNDLE / "SPA_Executed_Final_v3.pdf").read_bytes()
+    high = page_view.picture(data, ".pdf", "GOLDEN WHARF ESTATES LIMITED", "GOLDEN WHARF ESTATES LIMITED")
+    low = page_view.picture(data, ".pdf", "6.1 Retention. The Purchaser keeps back", "6.1 Retention. The Purchaser keeps back")
+    assert high.page == low.page == 1 and 0 < high.top < 0.4 < low.top < 1
 
 
 def test_half_a_character_cannot_break_the_page():

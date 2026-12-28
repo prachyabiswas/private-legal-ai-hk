@@ -263,7 +263,7 @@ def record(app: App, user: str, code: str) -> dict[str, Any]:
             {
                 "cited": s["cited"],
                 "what": s["chunk"] if s["kind"] == "authority" else f"Document {s['document']}, {clause_name(s['clause'])}",
-                "name": s.get("name") if s["kind"] != "authority" else None,
+                "name": title(s["name"]) if s["kind"] != "authority" and s.get("name") else None,
                 "date": s["version"],
                 "print": s["fp"][:12],
                 "check": s["check"],

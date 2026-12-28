@@ -17,7 +17,7 @@ from .ingest import ZERO_WIDTH_RE, make_chunks
 from .verify import body
 
 AROUND = 900  # characters of the text before and after a quote
-RESOLUTION = 110  # of the picture of a PDF page
+RESOLUTION = 150  # of the picture of a PDF page
 
 
 def tight(s):
@@ -35,6 +35,7 @@ class Seen(NamedTuple):
     quote: str = ""
     after: str = ""
     note: str = ""
+    top: float = 0  # where the mark begins on the picture: 0 is the top of it, 1 the end
 
 
 def _places(letters, quote, passage):
@@ -66,6 +67,10 @@ def _mark(image, boxes):
     return out.getvalue()
 
 
+def _top(image, boxes):
+    return round(max(min(b[1] for b in boxes), 0) / image.height, 4)
+
+
 def picture(data, suffix, quote, passage, boxes=()):
     """The page with the quote marked, or None if the quote cannot be found on a page. `boxes` are the lines of the scanned pages, as
     intake kept them: with them the OCR does not run again."""
@@ -86,7 +91,8 @@ def picture(data, suffix, quote, passage, boxes=()):
         with Image.open(io.BytesIO(data)) as image:
             letters = scan(image.convert("RGB"), 1)
         found = _places(letters, quote, passage)
-        return found and Seen(_mark(scans[1], {b for _, _, b in letters[found[0] : found[1]]}), 1, 1)
+        hit = found and {b for _, _, b in letters[found[0] : found[1]]}
+        return hit and Seen(_mark(scans[1], hit), 1, 1, top=_top(scans[1], hit))
     import pdfplumber
 
     with pdfplumber.open(io.BytesIO(data)) as pdf:
@@ -109,7 +115,7 @@ def picture(data, suffix, quote, passage, boxes=()):
         else:
             image, scale = pdf.pages[n - 1].to_image(resolution=RESOLUTION).original, RESOLUTION / 72
             boxes = {tuple(v * scale for v in b) for b in boxes}
-        return Seen(_mark(image, boxes), n, pages, note=f"The quote goes on on page {last}." if last != n else "")
+        return Seen(_mark(image, boxes), n, pages, note=f"The quote goes on on page {last}." if last != n else "", top=_top(image, boxes))
 
 
 def around(passage, quote, note=""):

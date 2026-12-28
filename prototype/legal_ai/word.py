@@ -96,7 +96,7 @@ def document(matter: str, user: str, told: dict[str, Any]) -> bytes:
     if note and note["job"] == "chronology":
         names = dict(note["parts"])
         rows = [[c["date"], c["text"], c["source"]] for c in claims]
-        _table(doc, [3.4, 9.0, 4.0], [names.get("date", "Date"), names["event"], names.get("paper", "Paper")], rows)
+        _table(doc, [3.0, 8.0, 5.4], [names.get("date", "Date"), names["event"], names.get("paper", "Paper")], rows)
     elif note:
         for row in sorted({c["row"] for c in claims}) or [0]:
             for key, heading in note["parts"]:
@@ -119,7 +119,8 @@ def document(matter: str, user: str, told: dict[str, Any]) -> bytes:
         _table(doc, [1.0, 8.0, 2.6, 4.8], ["", "Paper or law", "Dated", "Status"], rows)
     undated = [f"No full date in: {', '.join(note['undated'])}"] if note and note["undated"] else []
     if notes := [*undated, *told["warnings"], *told["checks"]]:  # what the page says must not get lost in the file
-        line("Please note", 12.5, bold=True, after=4).paragraph_format.keep_with_next = True
+        heading = line("Please note", 12.5, bold=True, after=4).paragraph_format
+        heading.space_before, heading.keep_with_next = Pt(14), True
         for words in notes:
             line(f"{words}.", 10.5, after=4)
     foot = page.footer.paragraphs[0]

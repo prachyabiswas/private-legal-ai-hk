@@ -15,6 +15,7 @@ h2 { font-size: 17px; font-weight: 600 }
 button, input, select, textarea { font: inherit; color: inherit }
 :focus-visible { outline: 3px solid var(--deep); outline-offset: 2px }
 [hidden] { display: none !important }
+h1:focus { outline: none }   /* it gets the focus when a page has emptied itself, so that it is read out */
 .soft { color: var(--soft); font-size: 14px }
 .gap { margin-top: 16px }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap }
@@ -23,7 +24,7 @@ button, input, select, textarea { font: inherit; color: inherit }
 #top { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; background: linear-gradient(#ffffff 15%, var(--sky)); border-bottom: 1px solid var(--sky); padding: 12px 24px 0; min-height: 66px }
 #tab { position: relative; top: 1px; background: var(--desk); color: var(--ink); padding: 9px 22px 10px; border-radius: 7px 7px 0 0; font-weight: 600; font-size: 18px }
 #tab span { font-weight: 400; font-size: 14px; color: var(--soft); margin-left: 10px }
-#who { padding-bottom: 14px; display: flex; gap: 14px; align-items: center }
+#who { margin-left: auto; padding-bottom: 14px; display: flex; gap: 14px; align-items: center }
 #who button { background: var(--paper); border: 1px solid var(--deep); padding: 4px 14px; border-radius: 4px; cursor: pointer }
 #who button:hover { background: var(--tint) }
 #main { flex: 1; min-height: 0; display: flex }
@@ -31,12 +32,12 @@ button, input, select, textarea { font: inherit; color: inherit }
 
 /* buttons */
 .do { background: linear-gradient(var(--sky-2), var(--sky)); color: var(--ink); border: 1px solid var(--deep); border-radius: 4px; padding: 9px 20px; cursor: pointer; font-weight: 600 }
-.do:hover { background: var(--sky) }
-.do:disabled, .plain:disabled { opacity: .45; cursor: default }
+.do:hover:enabled { background: var(--sky) }
+.do:disabled, .do.end:disabled, .plain:disabled { background: #dde6ee; border-color: var(--edge); color: var(--soft); cursor: default }
 .plain { background: var(--paper); border: 1px solid var(--edge); border-radius: 4px; padding: 6px 14px; cursor: pointer }
-.plain:hover { background: var(--tint) }
+.plain:hover:enabled { background: var(--tint) }
 .do.end { background: var(--red); border-color: var(--red); color: #fff }
-.do.end:hover { background: #7f1b13 }
+.do.end:hover:enabled { background: #7f1b13 }
 
 /* sign-in, and the choice of a matter */
 .door { margin: auto; width: min(560px, calc(100vw - 40px)); padding: 8px 0 40px }
@@ -48,7 +49,7 @@ button, input, select, textarea { font: inherit; color: inherit }
 /* the desk of a lawyer: the answer on the left, the page of the paper on the right */
 .desk { flex: 1; display: grid; grid-template-columns: minmax(440px, 46fr) 54fr; min-height: 0 }
 .desk > section { overflow: hidden auto; overflow-wrap: anywhere; padding: 22px 26px 40px }   /* a long word of a paper cannot push the page aside */
-#paper { background: #d9e8f5; border-left: 1px solid var(--line) }
+.desk > #paper { background: #d9e8f5; border-left: 1px solid var(--line); overflow: auto }
 .jobs { display: flex; gap: 4px; flex-wrap: wrap }
 .jobs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 6px 12px; cursor: pointer; color: var(--soft) }
 .jobs button[aria-pressed=true] { border-color: var(--deep); color: var(--ink); font-weight: 600 }
@@ -88,11 +89,14 @@ code { font: 14px/1.4 Consolas, "Cascadia Mono", monospace }
 
 #paper h2 { overflow-wrap: anywhere }
 #paper img { display: block; max-width: 100%; margin-top: 14px; background: #fff; box-shadow: 0 1px 6px rgba(15, 42, 67, .28) }
+#paper img.large { max-width: none; width: 128% }   /* the lines fill the width, and the empty margins are outside */
+#paper > .row { position: sticky; top: -22px; left: 0; z-index: 1; background: #d9e8f5; padding: 8px 0; margin: -8px 0 }
 #paper .words { background: var(--paper); font: 17px/1.65 var(--serif); padding: 34px 40px; margin-top: 14px; white-space: pre-wrap; max-width: 46em; box-shadow: 0 1px 6px rgba(15, 42, 67, .28) }
 table { border-collapse: collapse; width: 100%; background: var(--paper); margin-top: 12px }
 th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 15px }
 th { font-weight: 600; background: var(--tint) }
 td.wide { overflow-wrap: anywhere }
+th, td.day { white-space: nowrap; overflow-wrap: normal }
 
 /* partners */
 .room { flex: 1; overflow: auto; padding: 24px 32px 60px }

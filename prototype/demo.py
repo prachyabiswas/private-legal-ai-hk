@@ -160,6 +160,14 @@ def embedder(name):
     sys.exit(f"{why}\nWithout any model, the demo runs with: {NO_MODELS}")
 
 
+def how_read(paper):
+    """One line of the start, for a scan and for a paper with invisible text or a part that could not be read."""
+    how = {"rapidocr": "read with OCR", "pdf text, rapidocr": "read as text and with OCR"}.get(paper["read_with"], "read as text")
+    how = paper["read_with"] if "NOT READ" in paper["read_with"] else how
+    hidden = paper["invisible_characters_set_aside"]
+    return f"  {paper['file']}: {how}, {paper['characters']} characters" + (f", {hidden} invisible characters set aside" if hidden else "")
+
+
 def build(a):
     try:
         safe_folders(a.run_dir, a.key_dir)  # before the models, which take a while to load
@@ -202,7 +210,8 @@ def build(a):
         elif "from the run folder" in s:
             kept.append(s)
 
-    scans = load_core(app, a.dataset, say)
+    for paper in load_core(app, a.dataset, say):
+        print(how_read(paper))
     app._law_index()  # now, so that the first question does not wait for it
     if hasattr(emb, "save"):
         emb.only_law()
@@ -212,9 +221,7 @@ def build(a):
     warn(app)
     if a.llm != "none":
         load_model(a.model, a.host)
-    print(
-        f"Ready: {len(app.gate.team_of)} matters ({len(kept)} of them from the run folder), {len(app.authority['chunks'])} law passages, scans read now: {scans}"
-    )
+    print(f"Ready: {len(app.gate.team_of)} matters ({len(kept)} of them from the run folder), {len(app.authority['chunks'])} law passages")
     return app
 
 

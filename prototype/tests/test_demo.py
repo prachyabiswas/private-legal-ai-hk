@@ -16,7 +16,7 @@ from helpers import MANIFEST, NO_MEMORY, REPO, SPOKEN, Q, honest, passages, rest
 
 import demo
 from demo import quote_only
-from legal_ai import llm
+from legal_ai import llm, seed
 from legal_ai.app import App
 from legal_ai.ingest import make_chunks
 from legal_ai.llm import (
@@ -221,6 +221,25 @@ def test_the_demo_data_is_loaded_once_and_a_withdrawn_matter_never_again(small, 
     f.write_text(f.read_text(encoding="utf-8") + "\nOne more line.", encoding="utf-8")
     load_core(app, small)
     assert app.store.blob_sha256("M-2025-033") != blob  # a changed file is read again
+
+
+def test_the_start_says_in_plain_words_how_each_paper_was_read(bundle, tmp_path, monkeypatch, capsys):
+    base = ["--dataset", str(bundle), "--embedder", "hash", "--llm", "none"]
+
+    def said(name, scan):
+        monkeypatch.setattr(seed, "_ocr", lambda image: scan)
+        folders = [x for what in ("run", "key", "backup") for x in (f"--{what}-dir", str(tmp_path / f"{name}-{what}"))]
+        demo.build(demo.options([*base, *folders])).close()
+        return capsys.readouterr().out
+
+    out = said("a", seed.Read("Retention sum", "rapidocr"))  # two pages
+    assert "[{" not in out and "'file'" not in out and "Ready: 1 matters" in out
+    lines = [line for line in out.splitlines() if line.startswith("  ")]
+    assert "  Scanned_Completion_Memorandum_EN_ZH.pdf: read with OCR, 28 characters" in lines
+    assert "  Attachment_B_Completion_Accounts.pdf: read as text, 854 characters, 492 invisible characters set aside" in lines
+    assert len(lines) == 2  # the other papers have nothing to tell
+    unread = said("b", seed.Read("", "not read", unread="NOT READ: no OCR in this test"))
+    assert "  Scanned_Completion_Memorandum_EN_ZH.pdf: NOT READ" in unread and "[{" not in unread
 
 
 # ---- retrieval -------------------------------------------------------------------------------------------------------

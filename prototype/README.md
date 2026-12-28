@@ -4,11 +4,45 @@ A local assistant that answers from one matter's files and Hong Kong law, shows 
 
 ## Set up once, with the network on
 
+You need Python 3.10 to 3.14 and [Ollama](https://ollama.com). In this folder:
+
 ```bash
-pip install -r requirements.txt
+uv sync --all-extras                     # with uv. It makes a virtual environment in .venv
+pip install -r requirements.txt          # or without uv
 ollama pull qwen3.5:4b
 python3 -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"
 ```
+
+With uv, put `uv run` in front of each `python3` on this page. The packages come in parts:
+
+| Part | What it is for | Packages |
+| --- | --- | --- |
+| always | the assistant without a model | cryptography, numpy, pdfplumber |
+| `ocr` | reads scans, with the network off | rapidocr, onnxruntime |
+| `models` | the search with the real embedding model | sentence-transformers |
+| `dev` | tests, style and the offline proof | pytest, psutil, ruff |
+
+`uv sync --extra ocr --extra dev` or `pip install ".[ocr,dev]"` takes only the parts that you name. `uv.lock` holds the exact version of every package for Windows and Linux, and `requirements.txt` is made from it. On Python 3.12 and newer, the packages in this table have the versions of the benchmark. Python 3.10 and 3.11 get an older numpy, and 3.10 also an older pdfplumber and onnxruntime, because the new ones do not support it.
+
+## Install on a server without internet
+
+Use a computer with a network that has the same operating system, processor and Python version as the server. There, in this folder:
+
+```bash
+pip wheel -w wheels -c requirements.txt ".[ocr,models,dev]"
+```
+
+`wheels` now holds the assistant and every package it needs. On Linux, `models` brings the libraries for a graphics card, which take several GB. Copy this repository, with `wheels` in it, to the server. There, in this folder:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate       # Windows: py -m venv .venv; .venv\Scripts\activate
+pip install --no-index --find-links wheels "private-legal-ai-hk[ocr,models,dev]"
+python3 demo.py --embedder hash --llm none
+```
+
+`--no-index` means that pip never asks the internet: if a file is missing, it stops. We tried this on 28 December 2026 on Windows with Python 3.14, without `models`. The two models are not packages: copy the folders of Ollama and Hugging Face from the computer with the network too, and set `OLLAMA_MODELS` and `HF_HOME` to them, as shown [below](#prove-that-it-runs-offline).
+
+The installation also gives the command `legal-ai`, which is the same as `python3 demo.py`. Outside this folder it needs `--dataset`.
 
 ## Run with the network off
 

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "private-legal-ai-hk"
+version = "1.0.0"
+description = "A private, offline legal assistant for a Hong Kong law firm: one matter per question, and an exact quote behind every claim"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "cryptography",
+    "numpy",
+    "pdfplumber",                               # reads PDFs and sets invisible text aside
+]
+
+[project.optional-dependencies]
+ocr = ["rapidocr", "onnxruntime"]               # reads scans, with the network off: the models are inside the package
+models = ["sentence-transformers"]              # the search with a real embedding model
+dev = ["pytest", "psutil", "ruff"]              # psutil sees the connections of the model server, for offline_proof.py
+
+[project.scripts]
+legal-ai = "demo:main"
+
+[tool.setuptools]
+packages = ["legal_ai"]
+py-modules = ["demo", "offline_proof"]
+
+[tool.uv]
+environments = ["sys_platform == 'win32' and python_version < '3.15'", "sys_platform == 'linux' and python_version < '3.15'"]     # onnxruntime has no file for 3.15 yet

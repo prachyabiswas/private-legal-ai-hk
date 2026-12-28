@@ -214,7 +214,7 @@ python3 tools/smoke_with_prototype.py    # access rules and search on every ques
 ## Layout
 
 ```
-prototype/     the assistant, its demo and its tests
+prototype/     the assistant, its demo and its tests. pyproject.toml and uv.lock say what it needs
 dataset/       the CSV files, the source files and the scripts that build and check them
 docs/          the design note and the architecture picture
 ```

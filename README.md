@@ -89,7 +89,7 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Word file | A lawyer can save an answer or a note as a Word file, with its quotes, sources, warnings and audit code. It is made in memory, and the log says who saved it |
 | Page beside each quote | The page in the browser shows it next to the answer. In the terminal, `/show` opens the last answer in the browser, with the quote marked on the page of the PDF or the scan. The page comes from this computer only. It goes blank when the access ends |
 | Law that may fit | If there is no answer, the lawyer sees the next five sections by rank, with their headings. If the question names a law or a case that is not held, the refusal is the answer |
-| Offline proof | [`offline_proof.py`](prototype/offline_proof.py) runs all this with the network off, notes every connection and writes a report. Only 127.0.0.1 is allowed |
+| Offline proof | [`offline_proof.py`](prototype/offline_proof.py) runs all this with the network off, notes every connection and writes a report. Only 127.0.0.1 is allowed. [The report of 28 December 2026](docs/offline-proof.md) says PASSED |
 | Quarantine | Invisible text set aside. Scans are read on this computer with RapidOCR, in memory only, and marked at each source. A paper or a page that cannot be read stays in the version list as NOT READ, and every answer says so |
 
 ### What is simpler than in the design
@@ -205,6 +205,7 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 | Withdrawal with a real model | 9.7 seconds, because the model server empties its memory |
 | The page in the browser with a real model | sources after 0.9 to 1.9 seconds, answers to questions after 5 to 8 seconds, or 8 to 21 when the model server is set up for six at once, and a withdrawal in 21 to 24 seconds. One person in Chrome on the same laptop, on 28 December 2026. This was a trial, not a benchmark |
 | 30 new questions | 27 of 30 right. They were written after the build by somebody who knew the files, and asked once, with the real models, on 28 December 2026. Asked who buys Nanyuen Foods, it names the deal and not the buyer, but the quote beside it is right (question 10). Asked whether the liability cap also protects the Vendor in a case of fraud, it cites a judgment and not clause 9.3 of the signed agreement (question 3). The question whether an employer may take money out of the wages does not name the law, and it got no answer (question 22). [All answers](dataset/benchmark_results/new_questions.txt), and [the program](dataset/tools/new_questions.py) that counts them again without a model |
+| Offline proof | passed on 28 December 2026 with commit `8608b37`, on Windows in Airplane mode. With the network off and the real models, `qwen3.5:4b` and `BAAI/bge-m3`, every step worked: loading, a question in English and one in Chinese, a risk note, the withdrawal of the matter, and the audit of the first question from before it. The only address that was used is 127.0.0.1. [The report](docs/offline-proof.md) |
 | Eight jobs, two for each team | 2 to 20 seconds each, and a chronology at once. Every quote is real, but some lines read their quote wrongly. This was a trial, not a benchmark |
 
 The rows with a real model are the run of 27 December 2026 behind the [results](#results) above, on a laptop with an RTX 3050 and 6 GB. The new questions, the jobs, the page in the browser and the offline proof came later. They do not change what the first request of a plain question sends to the model: a test compares the messages of ten core questions, letter for letter, with those of the benchmark. One change since then can only let more true quotes through: the check no longer minds whether an apostrophe is straight or curly. Answers can differ a little from run to run.
@@ -271,7 +272,7 @@ python3 tools/smoke_with_prototype.py    # access rules and search on every ques
 ```
 prototype/     the assistant, its demo and its tests, one file for each module. pyproject.toml and uv.lock say what it needs
 dataset/       the CSV files, the source files and the scripts that build and check them
-docs/          the design note, the architecture picture and two pictures of the page
+docs/          the design note, the architecture picture, two pictures of the page and the report of the offline proof
 ```
 
 ## Limits

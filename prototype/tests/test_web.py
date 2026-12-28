@@ -543,3 +543,14 @@ def test_the_browser_sends_no_words_away():
     page = (PAGES / "index.html").read_text(encoding="utf-8")
     assert re.search(r'<html [^>]*translate="no"', page) and re.search(r'<html [^>]*spellcheck="false"', page)
     assert 'name="google" content="notranslate"' in page and 'writingsuggestions="false"' in page
+
+
+def test_the_page_covers_itself_while_the_check_gets_no_reply():
+    """A withdrawal with the real models searches for leftovers for some seconds and holds the lock, so the check has to wait. No text
+    leaves in that time, but the page still showed what it had. The browser itself was looked at by hand."""
+    code = (PAGES / "app.js").read_text(encoding="utf-8")
+    check = code[code.index("async function check()") : code.index("setInterval(check, 2000)")]
+    assert 'setTimeout(() => { if (me && me === mine && holdsText()) { main.classList.add("wait")' in check and "}, 1000)" in check
+    assert 'finally { clearTimeout(cover); check.busy = false; main.classList.remove("wait"); }' in check
+    assert 'x.kind === "stopped" && mine.byHand' in code  # an answer that the server stopped is not one that the lawyer stopped
+    assert "#main.wait { opacity: 0 }" in (PAGES / "app.css").read_text(encoding="utf-8")

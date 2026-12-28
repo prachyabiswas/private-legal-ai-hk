@@ -96,7 +96,7 @@ table { border-collapse: collapse; width: 100%; background: var(--paper); margin
 th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 15px }
 th { font-weight: 600; background: var(--tint) }
 td.wide { overflow-wrap: anywhere }
-th, td.day { white-space: nowrap; overflow-wrap: normal }
+th, .day, td code, #who button { white-space: nowrap; overflow-wrap: normal }
 
 /* partners */
 .room { flex: 1; overflow: auto; padding: 24px 32px 60px }
@@ -121,4 +121,4 @@ pre { background: var(--paper); padding: 22px 26px; font: 14px/1.55 Consolas, "C
 #say { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 11px 22px; border-radius: 4px; max-width: min(760px, 90vw) }
 #say:empty { display: none }
 #say.bad { background: var(--red) }
-@media (max-width: 1000px) { .desk, .two { grid-template-columns: 1fr } .desk { overflow: auto; display: block } #paper { border-left: 0 } }
+@media (max-width: 1000px) { .desk, .two { grid-template-columns: 1fr } .desk { overflow: auto; display: block } #paper { border-left: 0 } #tab span { display: none } }

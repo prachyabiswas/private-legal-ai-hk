@@ -1,7 +1,7 @@
 "use strict";
 // Every word of a paper goes into the page as text, never as HTML, so a hostile paper cannot change the page.
 const $ = (id) => document.getElementById(id), main = $("main");
-let me = null, asking = null, picture = null, timer = null;
+let me = null, asking = null, withheld = false, picture = null, timer = null;
 let view = 0;   // goes up with every change of the page, so that a slow reply never lands in a later one, or in the session of another person
 
 function el(tag, props = {}, ...children) {
@@ -43,11 +43,16 @@ async function call(path, body, more = {}) {
 const ask = async (path, body) => (await call(path, body)).json();
 const attempt = (run) => async (...args) => { try { return await run(...args); } catch (e) { if (e.message) say(e.message[0].toUpperCase() + e.message.slice(1), true); } };
 
-/** Every two seconds: is the access still there? If not, or if nobody answers, nothing of the matter stays on the page. */
+const openTab = () => document.querySelector(".tabs [aria-selected=true]")?.textContent;
+const holdsText = () => me.role !== "risk" || openTab() === "Records";   // the other pages of the risk partner hold names and numbers only
+
+/** Every two seconds: is the access still there? If not, or if nobody answers, nothing of the matter stays on the page.
+    A withdrawal can hold the reply back for some seconds. After one second the page covers itself until the reply is there. */
 async function check() {
   if (!me || check.busy) return;
   const mine = me;
   check.busy = true;
+  const cover = setTimeout(() => { if (me && me === mine && holdsText()) { main.classList.add("wait"); say("Your access is being checked"); } }, 1000);
   try {
     const x = await (await call("session", undefined, { signal: AbortSignal.timeout(20000) })).json();
     if (me !== mine) return;
@@ -59,11 +64,11 @@ async function check() {
     } else {   // an open record holds the question, the answer and the names of papers
       const gone = x.withdrawn.filter((m) => !me.withdrawn.includes(m));
       me.withdrawn = x.withdrawn;
-      if (gone.length && me.role === "partner") { again(); say(`${gone.join(", ")} was withdrawn. Nothing of it is on this page any more`); }
+      if (gone.length && (me.role === "partner" || openTab() === "Records")) { again(); say(`${gone.join(", ")} was withdrawn. Nothing of it is on this page any more`); }
     }
     check.last = performance.now();
   } catch { if (me && me === mine) end("The connection to the server has ended."); }
-  finally { check.busy = false; main.classList.remove("wait"); }
+  finally { clearTimeout(cover); check.busy = false; main.classList.remove("wait"); }
 }
 setInterval(check, 2000);
 document.addEventListener("visibilitychange", () => {   // a browser slows the clock of a hidden tab down, so its page can be old
@@ -77,13 +82,14 @@ function clear() {
   if (picture) URL.revokeObjectURL(picture);
   clearInterval(timer);
   asking = picture = beside.now = null;
+  withheld = false;
   choose.open = false;
   view++;
   main.classList.remove("wait");
   main.replaceChildren();
 }
 function end(why = "Your access has ended.") {
-  const writing = Boolean(asking);
+  const writing = asking || withheld;
   me = null;
   clear();
   $("top").hidden = true;
@@ -92,7 +98,7 @@ function end(why = "Your access has ended.") {
   main.querySelector("h1").focus();
 }
 function shut(matter) {
-  const writing = Boolean(asking);
+  const writing = asking || withheld;
   me.matter = null;
   clear();
   bar(null);
@@ -180,6 +186,7 @@ async function desk(matter) {
     if (!job && !words.value.trim()) words.value = JOBS[""][1];
     said.replaceChildren();
     papers(paper, x.papers);
+    withheld = false;
     go.disabled = true;
     const mine = asking = new AbortController();
     try { await answer(said, paper, x.papers, { question: JOBS[job][1] ? words.value : chinese.checked ? "中文" : "", job, old: old.checked && !job }, mine); }
@@ -203,6 +210,7 @@ async function answer(said, paper, list, question, mine) {
     try { part = await reader.read(); } catch { part = { done: true }; }
     if (mine.signal.aborted) return;
     if (part.done) {   // the last line never came
+      withheld = true;
       writing.remove();
       said.append(box("The answer did not arrive.", "stop"));
       return check();
@@ -214,7 +222,7 @@ async function answer(said, paper, list, question, mine) {
         const start = performance.now() - x.seconds * 1000, clock = el("span");
         said.append(read = el("details", { class: "read gap", open: true }, el("summary", {}, el("strong", {}, `${x.sources.length} source${x.sources.length === 1 ? "" : "s"}`), ` read before the answer, after ${x.seconds.toFixed(1)} s`), sources(x.sources)));
         if (question.job !== "chronology") {
-          writing.append(el("i"), clock, button("Stop", "plain", attempt(() => call("stop", {}))));
+          writing.append(el("i"), clock, button("Stop", "plain", attempt(() => { mine.byHand = true; return call("stop", {}); })));
           said.append(writing);
           const tick = () => { clock.textContent = `The answer is being written, ${((performance.now() - start) / 1000).toFixed(0)} s`; };
           tick(); timer = setInterval(tick, 500);
@@ -224,9 +232,9 @@ async function answer(said, paper, list, question, mine) {
         writing.remove();
         if (read && x.kind === "answer") read.open = false;   // the answer comes to the top. One click shows them again
         if (x.kind === "answer") show(said, paper, list, x);
-        else if (x.kind === "stopped") said.append(box("Stopped. No answer is shown.", "stop"));
+        else if (x.kind === "stopped" && mine.byHand) said.append(box("Stopped. No answer is shown.", "stop"));
         else if (x.kind === "failed") said.append(box(`${x.why[0].toUpperCase()}${x.why.slice(1)}.`, "stop"));
-        else { said.append(box("Your access to this matter has ended. The answer is not shown.", "stop")); await check(); }
+        else { withheld = true; said.append(box("The answer is not shown, because your access has ended.", "stop")); await check(); }
         return;
       }
     }
@@ -236,11 +244,11 @@ const box = (words, kind = "", ...more) => el("div", { class: `box ${kind}` }, e
 const sources = (list) => el("ul", { class: "sources" }, list.map((s) => el("li", {}, el("div", {}, el("div", { class: "name" }, (s.number ? `${s.number}. ` : "") + s.name), el("div", { class: "soft" }, [...s.places, day(s.date)].join(", "))), el("div", {}, badges(s.badges)))));
 
 function show(said, paper, list, x) {
-  const claims = [], open = attempt(async (n) => {
+  const claims = [], open = attempt(async (n, clicked) => {
     claims.forEach((c, i) => c.setAttribute("aria-current", i === n));
-    await beside(paper, list, x.claims[n], n);
+    await beside(paper, list, x.claims[n], n, clicked);
   });
-  const claim = (c, n) => claims[n] = el("button", { type: "button", class: "claim", onclick: () => open(n) }, el("div", { class: "text" }, c.date ? `${c.date}: ` : "", c.text), el("div", { class: "quote" }, el("mark", {}, c.quote)), el("div", { class: "from" }, `${c.source}, ${day(c.dated)}`), badges(c.badges));
+  const claim = (c, n) => claims[n] = el("button", { type: "button", class: "claim", onclick: () => open(n, true) }, el("div", { class: "text" }, c.date ? `${c.date}: ` : "", c.text), el("div", { class: "quote" }, el("mark", {}, c.quote)), el("div", { class: "from" }, `${c.source}, ${day(c.dated)}`), badges(c.badges));
   said.append(el("h2", { class: "gap" }, x.note ? x.note.title[0] + x.note.title.slice(1).toLowerCase() : "Answer"));
   if (x.note) said.append(el("p", { class: "soft" }, x.note.whose + "."));
   if (x.message) said.append(box(x.message));
@@ -262,8 +270,12 @@ function show(said, paper, list, x) {
   said.append(el("div", { class: "foot" }, x.claims.length ? button("Save as Word", "plain", attempt(() => save(x))) : null, el("span", { class: "soft" }, `${x.seconds.toFixed(1)} s. Audit record `, el("code", {}, x.code))));
   if (claims.length) open(0);
 }
-async function beside(paper, list, claim, n) {
+async function beside(paper, list, claim, n, clicked) {
   const mark = beside.now = {}, title = el("h2", {}, claim.source), back = button("All papers", "plain", () => { beside.now = null; papers(paper, list); });
+  const bring = (y) => {   // the mark into view. In a narrow window the paper is below the answer, and the answer goes away only for a click
+    const narrow = matchMedia("(max-width: 1000px)").matches, box = narrow ? main.querySelector(".desk") : paper;
+    if (!narrow || clicked) box.scrollTop += y - box.getBoundingClientRect().top - box.clientHeight / 3;
+  };
   paper.replaceChildren(el("div", { class: "row" }, title, back), el("p", { class: "soft" }, "Opening the page"));
   const x = await ask("beside", { n });
   if (beside.now !== mark) return;
@@ -276,15 +288,15 @@ async function beside(paper, list, claim, n) {
     if (picture) URL.revokeObjectURL(picture);
     picture = URL.createObjectURL(blob);
     const image = el("img", { src: picture, alt: `Page ${x.page} with the quote marked` });
-    const place = () => { image.className = beside.large ? "large" : ""; size.textContent = beside.large ? "Smaller" : "Larger"; paper.scrollTo(beside.large ? image.clientWidth * 0.1 : 0, image.offsetTop - paper.offsetTop + x.top * image.clientHeight - paper.clientHeight / 3); };
-    const size = button("Larger", "plain", () => { beside.large = !beside.large; place(); });
+    const place = () => { image.className = beside.large ? "large" : ""; size.textContent = beside.large ? "Smaller" : "Larger"; paper.scrollLeft = beside.large ? image.clientWidth * 0.1 : 0; bring(image.getBoundingClientRect().top + x.top * image.clientHeight); };
+    const size = button("Larger", "plain", () => { beside.large = !beside.large; clicked = true; place(); });
     out[0].append(size);
     out.push(image);
     image.onload = place;
   } else out.push(el("div", { class: "words" }, x.before, el("mark", {}, x.quote), x.after));
   paper.replaceChildren(...out);
   const m = paper.querySelector("mark");
-  if (m) m.scrollIntoView({ block: "center" });
+  if (m) bring(m.getBoundingClientRect().top);
 }
 async function save(x) {
   const mine = view, file = await (await call("word", {})).blob();
@@ -347,7 +359,7 @@ function record(r) {
   });
   return [el("h2", { class: "gap" }, `Record ${r.code}`), el("p", {}, `${at(r.time)}. ${r.user} on ${r.matter}: ${r.outcome.replaceAll("_", " ")}${r.job ? `, ${r.job}` : ""}.`),
     el("p", {}, `${r.unbroken && r.unchanged ? "The log is unbroken and this record is unchanged." : "THE LOG OR THIS RECORD WAS CHANGED."} ${r.erased ? "The matter was withdrawn later, and its text was deleted." : ""} ${r.seen ? `The sources were shown at ${at(r.seen)}.` : ""}`),
-    r.sources.length ? table(["Source", "Dated", "Fingerprint", "Today"], r.sources.map((s) => [`${s.cited ? "Cited: " : "Read: "}${s.what}${s.name ? ` (${s.name})` : ""}`, s.date || "unknown", el("code", {}, s.print), s.check])) : null,
+    r.sources.length ? table(["Source", "Dated", "Fingerprint", "Today"], r.sources.map((s) => [`${s.cited ? "Cited: " : "Read: "}${s.what}${s.name ? ` (${s.name})` : ""}`, el("span", { class: "day" }, s.date || "unknown"), el("code", {}, s.print), s.check])) : null,
     Object.keys(r.state).length ? el("p", { class: "soft gap" }, "State of the system: " + Object.entries(r.state).map(([k, v]) => `${k} ${v}`).join(", ") + ".") : null,
     r.sealed ? box(`Question: ${r.sealed.question}`, "", el("ul", {}, r.sealed.answer.map((a) => el("li", {}, a)))) : null,
     el("div", { class: "form" }, field("Compare with the firm's own copy of a paper", file)), result, el("hr", { class: "gap" })].filter(Boolean);

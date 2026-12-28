@@ -37,11 +37,12 @@ jobs:
         run: uv run --no-sync python -m pytest -q
 
       # once is enough: these check the data, not the computer
-      - name: The dataset, and the smoke test
+      - name: The dataset, the results table, and the smoke test
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
         run: |
           sudo apt-get update -q && sudo apt-get install -q -y poppler-utils
           uv run --no-sync python ../dataset/tools/setup_timestamps.py
           uv run --no-sync python ../dataset/tools/check_dataset.py
           uv run --no-sync python ../dataset/tools/export_csv.py --check
+          uv run --no-sync python ../dataset/tools/count_again.py --check
           uv run --no-sync python ../dataset/tools/smoke_with_prototype.py --out-dir "$RUNNER_TEMP/smoke"

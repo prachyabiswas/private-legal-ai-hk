@@ -21,6 +21,8 @@ This is a working prototype with its test dataset and a four-page design note. I
 
 Run of 27 December 2026 with `qwen3.5:4b`, `BAAI/bge-m3` and the code of commit `586872d`. All three got the same model and the same 139 questions, on one laptop. Plain RAG searched the same passages with the same vectors, but in one index for all matters, and got as much text for each question. The model alone got no files.
 
+Look at it yourself: the [report](dataset/benchmark_results/report.md), [every question with all three answers](dataset/benchmark_results/raw_results.jsonl), the [answers that a person has to read](dataset/benchmark_results/read_by_hand.md), the [eight jobs and 21 law questions](dataset/benchmark_results/jobs.md) of 28 December, and the [packages with their versions](dataset/benchmark_results/environment.txt).
+
 **Where our system is not better:**
 
 - **Old drafts.** Asked what an earlier draft said, it answers 1 of 4 questions, and plain RAG answers 3 of 4. In two of the three lost answers the model repeats the date of the question. That date is not in the quote, so the check removes the claim. In the third it copied the wrong passage.

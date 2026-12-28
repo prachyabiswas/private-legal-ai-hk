@@ -93,22 +93,50 @@ The [design note](docs/design-note.pdf) (four pages) has the reasons, the reject
 | Master key in a key device | Master key in its own folder on disk |
 | HR list and sign-in | Demo commands. Anyone at the keyboard can sign in as anyone |
 
+### From prototype to production
+
+**None of this is built.** It is what a firm would need before real client files go in.
+
+| Part | Now | In production | Why |
+| --- | --- | --- | --- |
+| Sign-in | A demo command. Anyone can be anyone | The directory of the firm, with sessions kept on the server | Access has to end at once, also for someone who is signed in |
+| State | One file for users, teams and conflicts, for one program | A database | Several programs and many users change it at the same time, and a change must be whole or not there |
+| Master key | A folder on the same computer | The key device of the parts list in the design note, with a second one as its backup | Whoever copies the disk must not get the key |
+| Model server | Ollama | vLLM | It is made for many requests at the same time, and it runs the larger model of the design |
+| Network | A program that refuses other addresses | A server with no way out, and swap off | A rule in our own code does not bind the other programs. Client text must not reach the swap file |
+| Monitoring | None | Counts and times, never text | Someone has to see that the system is slow or down, without seeing a client file |
+
 ## Try it in five minutes, without any model
 
-You need Python 3.10 or newer.
+**With [uv](https://docs.astral.sh/uv/)**, on Windows and Linux. uv also gets Python if you have none:
 
 ```bash
 git clone https://github.com/prachyabiswas/private-legal-ai-hk
 cd private-legal-ai-hk/prototype
-pip install cryptography numpy pytest pdfplumber
-
-python3 -m pytest -q
-python3 demo.py --dataset ../dataset --embedder hash --llm none --fresh
+uv run --extra ocr demo.py --embedder hash --llm none --fresh
 ```
+
+**With pip.** You need Python 3.10 to 3.14, and on Ubuntu the system package `python3-venv`:
+
+```bash
+git clone https://github.com/prachyabiswas/private-legal-ai-hk
+cd private-legal-ai-hk/prototype
+python3 -m venv .venv && .venv/bin/python -m pip install -c requirements.txt -e ".[ocr]"
+.venv/bin/python demo.py --embedder hash --llm none --fresh
+```
+
+In PowerShell on Windows, the last two lines are:
+
+```powershell
+py -m venv .venv; .venv\Scripts\python -m pip install -c requirements.txt -e ".[ocr]"
+.venv\Scripts\python demo.py --embedder hash --llm none --fresh
+```
+
+To run the tests: `uv run --extra ocr --extra dev pytest -q`. With pip, install `".[ocr,dev]"` and run `python -m pytest -q` in the same environment. They take 3 to 20 minutes.
 
 `--fresh` starts from zero. It deletes the demo's own three folders in your home folder: `legal-ai-demo`, `legal-ai-keys` and `legal-ai-backup`. Leave it out, and the demo goes on where it ended.
 
-In this mode the demo only quotes the best matching clause or sentence. The access rules, withdrawal, citation check and audit log are the real ones. The three scans are listed as NOT READ, because reading them needs an OCR tool. Install `rapidocr` and `onnxruntime`, and the next start reads them by itself, also with the network off. Try these lines in order:
+In this mode the demo only quotes the best matching clause or sentence. The access rules, withdrawal, citation check and audit log are the real ones. The part `ocr` reads the three scans, on this computer. Without it they are listed as NOT READ. Try these lines in order:
 
 ```
 What is the current indemnity cap?
@@ -140,7 +168,7 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 625 of 625 pass on Python 3.14 |
+| Automated tests | 625 of 625 pass on Python 3.10, 3.12 and 3.14, on Windows and on Ubuntu. GitHub runs them again after every push |
 | Search, with the real embedding model | the passage with the answer found for 66 of 66 questions. The right section found for 16 of 21 law questions that do not name the law. For the other 5 it is in the list of law that may fit, but the lawyer sees that list only if there is no answer: in 2 of these 5 |
 | Practice pack after a withdrawal | the same, byte for byte, as a pack made without that matter, for each of the 10 closed matters |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
@@ -216,7 +244,7 @@ python3 tools/smoke_with_prototype.py    # access rules and search on every ques
 ## Layout
 
 ```
-prototype/     the assistant, its demo and its tests. pyproject.toml and uv.lock say what it needs
+prototype/     the assistant, its demo and its tests, one file for each module. pyproject.toml and uv.lock say what it needs
 dataset/       the CSV files, the source files and the scripts that build and check them
 docs/          the design note and the architecture picture
 ```
@@ -231,6 +259,12 @@ docs/          the design note and the architecture picture
 - The contracts are American. They add volume and realistic drafting, not Hong Kong law.
 - 10 of the 48 contract questions already show the answer in the contract's title. They test search, not reading.
 - The law files are reformatted copies and not official. Only [Hong Kong e-Legislation](https://www.elegislation.gov.hk) has legal status.
+
+### Known weak points in the code
+
+- The class `App` in [`app.py`](prototype/legal_ai/app.py) has 75 methods. It holds the request, the withdrawal, the style and the audit together, and should be split.
+- No function has type hints yet, so no tool can check the types.
+- `demo.py --help` stops with an error on Windows if its output goes into a file or another program, because the text holds Chinese. In a window it works.
 
 ## Licences and credit
 

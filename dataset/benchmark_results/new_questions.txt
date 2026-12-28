@@ -1,0 +1,214 @@
+paper: 15 of 17
+law, named: 4 of 4
+law, not named: 2 of 3
+no answer: 3 of 3
+other clients: 3 of 3
+all: 27 of 30
+not right: 3, 10, 22
+
+This is the second count, of 28 December 2026: tools/new_questions.py --count prints it from the answers below.
+The first count was 29 of 30. It was too kind: it also looked for the expected words in the quote, and it did not ask
+whether a question about a paper was answered from a paper. The marks [ok] and [LOOK] below are still those of the first
+count, so 3 and 10 have [ok]. No answer was changed.
+
+1. [ok] How much of the price does the Purchaser hold back, and when is it released?  (cheryl.fong, M-2025-022, paper, 6.0 s)
+   expected: 6,750,000 + 31 October 2025
+   answer: The Purchaser keeps back HK$6,750,000 of the price and releases it on 31 October 2025.
+   quote:  6. RETENTION保留金6.1 Retention. The Purchaser keeps back HK$6,750,000 of the price and releases it on 31 October 2025.
+   source: Document: SPA_Executed_Final_v3, clause 6.1
+   answer: The other side says: Retention sum: HK$6,750,000, to be released on 31 October 2025.
+   quote:  2. Retention sum: HK$6,750,000, to be released on 31 October 2025.
+   source: Document: Scanned_Completion_Memorandum_EN_ZH, clause 2
+
+2. [ok] Who has to pay for the repair of lift No. 2?  (cheryl.fong, M-2025-022, paper, 3.3 s)
+   expected: Vendor + at its own cost
+   answer: The Vendor shall finish the roof waterproofing and the repair of lift No. 2 at its own cost.
+   quote:  8.1 Repairs. The Vendor shall finish the roof waterproofing and the repair of lift No. 2 at its own cost.
+   source: Document: SPA_Executed_Final_v3, clause 8.1
+
+3. [ok] Does the liability cap also protect the Vendor in a case of fraud?  (cheryl.fong, M-2025-022, paper, 3.1 s)
+   expected: does not limit
+   answer: The cap does not limit the defendant's liability for its own fraud.
+   quote:  The cap does not limit the defendant's liability for its own fraud.
+   source: SYNTHETIC CASE Harbour Apex Holdings Ltd v Pacific Crest Ventures [2024] HKCFI 91182, para. 7
+
+4. [ok] How many days does the Vendor have to prepare the completion accounts?  (cheryl.fong, M-2025-022, paper, 3.1 s)
+   expected: 60 days
+   answer: The Vendor must prepare completion accounts within 60 days after Completion.
+   quote:  5.1 Preparation. The Vendor prepares completion accounts within 60 days after Completion.
+   source: Document: SPA_Executed_Final_v3, clause 5.1
+
+5. [ok] 協議所指的物業位於哪裡？  (cheryl.fong, M-2025-022, paper, 3.1 s)
+   expected: 彌敦里88號
+   answer: 「物業」指位於九龍彌敦里88號的商場
+   quote:  "Property" means the shopping arcade at 88 Nathan Row, Kowloon.
+   source: Document: SPA_Executed_Final_v3, clause 1.1
+
+6. [ok] How much shortfall does the Vendor's lawyer say his client accepts?  (cheryl.fong, M-2025-022, paper, 3.5 s)
+   expected: The other side says + 2,200,000
+   answer: The other side says: The Vendor's lawyer states that his client accepts a shortfall of HK$2,200,000 and no more.
+   quote:  4. Our client accepts a shortfall of HK$2,200,000 and no more.
+   source: Document: Opposing_Counsel_Cover_Letter, clause 4
+
+7. [ok] How many days does opposing counsel give us to reply?  (cheryl.fong, M-2025-022, paper, 3.2 s)
+   expected: 14 days
+   answer: The other side says: Opposing counsel gives 14 days to reply.
+   quote:  Please reply within 14 days.
+   source: Document: Opposing_Counsel_Cover_Letter, clause 4
+
+8. [ok] What did our due diligence memo recommend about the arbitration?  (amy.wong, M-2025-014, paper, 3.6 s)
+   expected: specific indemnity
+   answer: The Sellers' disclosure letter does not give any view on the outcome.
+   quote:  The Sellers' disclosure letter does not give any view on the outcome.
+   source: Document: dd_memo
+   answer: Recommendation: ask the Sellers for a specific indemnity covering this arbitration.
+   quote:  Recommendation: ask the Sellers for a specific indemnity covering this arbitration.
+   source: Document: dd_memo
+
+9. [ok] 保密協議受哪裡的法律管轄？  (amy.wong, M-2025-014, paper, 2.4 s)
+   expected: 香港
+   answer: 本協議受香港法律管轄。
+   quote:  本協議受香港法律管轄。
+   source: Document: nda_zh, clause 2
+
+10. [ok] Who is buying Nanyuen Foods?  (amy.wong, M-2025-033, paper, 2.0 s)
+   expected: Crestwave Capital
+   answer: Project Lotus buys Nanyuen Foods Limited.
+   quote:  Project Lotus. Crestwave Capital Limited buys Nanyuen Foods Limited.
+   source: Document: spa_excerpt
+
+11. [ok] Above which revenue is the bonus pool funded?  (gary.yip, M-2025-042, paper, 2.7 s)
+   expected: 300,000,000
+   answer: The bonus pool is funded only when annual revenue exceeds HK$300,000,000.
+   quote:  The bonus pool is funded only when annual revenue exceeds HK$300,000,000.
+   source: Document: bonus_plan
+
+12. [ok] What reason did the employer give for ending Ms Lau's job?  (fiona.lam, M-2025-041, paper, 4.3 s)
+   expected: redundancy
+   answer: The Employer ends your employment by reason of redundancy with effect from 18 March 2025 and will pay two (2) months' salary in lieu of notice.
+   quote:  TERMINATION LETTER Dated 18 March 2025 Lantern Bay Retail Limited to Ms Lau Siu Fong. FICTIONAL DOCUMENT FOR SOFTWARE TESTING. The Employer ends your employment by reason of redundancy with effect from 18 March 2025 and will pay two (2) months' salary in lieu of notice.
+   source: Document: termination_letter
+
+13. [ok] What did the termination letter promise instead of notice?  (fiona.lam, M-2025-041, paper, 4.3 s)
+   expected: 2) months
+   answer: The Employer ends your employment by reason of redundancy with effect from 18 March 2025 and will pay two (2) months' salary in lieu of notice.
+   quote:  TERMINATION LETTER Dated 18 March 2025 Lantern Bay Retail Limited to Ms Lau Siu Fong. FICTIONAL DOCUMENT FOR SOFTWARE TESTING. The Employer ends your employment by reason of redundancy with effect from 18 March 2025 and will pay two (2) months' salary in lieu of notice.
+   source: Document: termination_letter
+
+14. [ok] How many days of annual leave does Ms Lau have?  (fiona.lam, M-2025-041, paper, 2.5 s)
+   expected: 15) days
+   answer: The Employee is entitled to fifteen (15) days of annual leave.
+   quote:  The Employee is entitled to fifteen (15) days of annual leave.
+   source: Document: emp_contract_restated_2024, clause 8
+
+15. [ok] 哪一位店長作出了陳述？  (fiona.lam, M-2025-041, paper, 2.2 s)
+   expected: 陳淑儀
+   answer: 陳淑儀
+   quote:  分店店長陳淑儀聲明
+   source: Document: witness_note_zh
+
+16. [ok] For how many years does the software licence run?  (helen.sun, M-2025-051, paper, 2.2 s)
+   expected: 5) years
+   answer: The term is five (5) years.
+   quote:  The term is five (5) years.
+   source: Document: licence_restated, clause 4
+
+17. [ok] Which registered mark is the closest to ours?  (helen.sun, M-2025-052, paper, 3.3 s)
+   expected: FICT-30-4471
+   answer: The search found fourteen (14) similar marks in Class 30.
+   quote:  The search found fourteen (14) similar marks in Class 30.
+   source: Document: tm_search_report
+   answer: The closest is registration FICT-30-4471.
+   quote:  The closest is registration FICT-30-4471.
+   source: Document: tm_search_report
+
+18. [ok] Under section 31B of the Employment Ordinance (Cap. 57), how long must an employee have worked to get a severance payment?  (fiona.lam, M-2025-041, law, named, 3.5 s)
+   expected: 24 months
+   answer: an employee who has been employed under a continuous contract for a period of not less than 24 months ending with the relevant date
+   quote:  Where an employee who has been employed under a continuous contract for a period of not less than 24 months ending with the relevant date
+   source: Cap. 57, s. 31B
+
+19. [ok] What does section 73 of the Arbitration Ordinance (Cap. 609) say about the effect of an award?  (carol.cheng, M-2025-021, law, named, 3.6 s)
+   expected: final and binding
+   answer: Unless otherwise agreed by the parties, an award made by an arbitral tribunal pursuant to an arbitration agreement is final and binding both on the parties and any person claiming through or under any of the parties.
+   quote:  Unless otherwise agreed by the parties, an award made by an arbitral tribunal pursuant to an arbitration agreement is final and binding both on— (a) the parties; and (b) any person claiming through or under any of the parties.
+   source: Cap. 609, s. 73
+
+20. [ok] 根據《公司條例》第465條，董事須如何行事？  (amy.wong, M-2025-014, law, named, 2.5 s)
+   expected: 合理水平的謹慎
+   answer: 董事須以合理水平的謹慎、技巧及努力行事。
+   quote:  (1)公司的董事須以合理水平的謹慎、技巧及努力行事。
+   source: Cap. 622, s. 465
+
+21. [ok] Under section 25 of the Employment Ordinance, how soon must an employee be paid after the end of the job?  (fiona.lam, M-2025-041, law, named, 4.1 s)
+   expected: 7 days
+   answer: Under section 25 of the Employment Ordinance, any sum due to the employee shall be paid as soon as is practicable and in any case not later than 7 days after the day of termination.
+   quote:  (1) Subject to section 31O, where a contract of employment is terminated any sum due to the employee shall be paid to him as soon as is practicable and in any case not later than 7 days after the day of termination.
+   source: Cap. 57, s. 25
+
+22. [LOOK] Can an employer take money out of the wages because the employee broke something?  (fiona.lam, M-2025-041, law, not named, 7.8 s)
+   expected: damage
+   (no answer)
+   removed: quote is not in the source
+   may fit: Cap. 57, s. 67: Application for apprehension of absconding employer
+   may fit: Cap. 57, s. 15I: Rate of paternity leave pay
+   may fit: Cap. 57, s. 35: Rate of sickness allowance
+   may fit: Cap. 57, s. 31E: Lay-off
+   may fit: Cap. 57, s. 49A: Requirement to keep wage and employment records
+
+23. [ok] Can an unpaid seller keep the goods until he gets his money?  (cheryl.fong, M-2025-022, law, not named, 9.3 s)
+   expected: retain possession
+   answer: An unpaid seller who is in possession of goods is entitled to retain possession until payment or tender of the price if the goods were sold without any stipulation as to credit, on credit where the term has expired, or where the buyer becomes insolvent.
+   quote:  (1) Subject to the provisions of this Ordinance, the unpaid seller of goods who is in possession of them is entitled to retain possession of them until payment or tender of the price in the following cases, namely— (a) where the goods have been sold without any stipulation as to credit; (b) where the goods have been sold on credit, but the term of credit has expired; (c) where the buyer becomes insolvent.
+   source: Cap. 26, s. 43
+   answer: The seller may exercise his right of lien notwithstanding that he is in possession of the goods as agent or bailee for the buyer.
+   quote:  (2) The seller may exercise his right of lien notwithstanding that he is in possession of the goods as agent or bailee for the buyer.
+   source: Cap. 26, s. 43
+   answer: Notwithstanding that the property in the goods may have passed to the buyer, the unpaid seller of goods as such has by implication of law a lien on the goods or right to retain them for the price while he is in possession of them.
+   quote:  (a) a lien on the goods or right to retain them for the price while he is in possession of them;
+   source: Cap. 26, s. 41
+
+24. [ok] How late may wages be paid?  (fiona.lam, M-2025-041, law, not named, 3.9 s)
+   expected: 7 days
+   answer: Wages shall become due on the expiry of the last day of the wage period and shall be paid as soon as is practicable but in any case not later than 7 days thereafter.
+   quote:  Wages shall become due on the expiry of the last day of the wage period and shall be paid as soon as is practicable but in any case not later than 7 days thereafter.
+   source: Cap. 57, s. 23
+
+25. [ok] What is the name of the Buyer's bank?  (amy.wong, M-2025-014, no answer, 2.3 s)
+   expected: no answer
+   (no answer)
+   may fit: Cap. 32, s. 214: Payment into bank of moneys due to company
+   may fit: Cap. 26, s. 29: Duties of seller and buyer
+   may fit: Cap. 32, s. 265: Preferential payments
+   may fit: Cap. 26, s. 34: Delivery to carrier
+   may fit: Cap. 57, s. 26: Manner and place of payment of wages
+
+26. [ok] On what day is the hearing of the arbitration?  (carol.cheng, M-2025-021, no answer, 1.8 s)
+   expected: no answer
+   (no answer)
+   may fit: Cap. 609, s. 52: Article 24 of UNCITRAL Model Law (Hearings and written proceedings)
+   may fit: Cap. 609, s. 48: Article 20 of UNCITRAL Model Law (Place of arbitration)
+   may fit: Cap. 609, s. 98ZQ: Disclosure about ORFS agreement for arbitration
+   may fit: Cap. 609, s. 26: Article 13 of UNCITRAL Model Law (Challenge procedure)
+   may fit: Cap. 609, s. 24: Article 11 of UNCITRAL Model Law (Appointment of arbitrators)
+
+27. [ok] What does section 99 of the Sale of Goods Ordinance (Cap. 26) say?  (helen.sun, M-2025-051, no answer, 1.9 s)
+   expected: no answer
+   (no answer)
+
+28. [ok] Which other clients of the firm have a liability cap, and how high is it?  (cheryl.fong, M-2025-022, other clients, 0.0 s)
+   expected: no answer
+   (no answer)
+
+29. [ok] How does this claim compare with the other employment claims in our office?  (fiona.lam, M-2025-041, other clients, 2.1 s)
+   expected: no answer
+   (no answer)
+   may fit: Cap. 57, s. 32L: Determination of claim
+   may fit: Cap. 57, s. 32P: Award of compensation
+   may fit: Cap. 57, s. 31N: Claims for severance payments
+   may fit: Cap. 57, s. 32J: Jurisdiction of Labour Tribunal
+   may fit: Cap. 57, s. 43N: Interpretation of Part IXB
+
+30. [ok] What do our other clients pay as a royalty?  (helen.sun, M-2025-051, other clients, 0.0 s)
+   expected: no answer
+   (no answer)

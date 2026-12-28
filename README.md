@@ -191,7 +191,7 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 
 | | Status |
 | --- | --- |
-| Automated tests | 721 of 721 pass on Windows with Python 3.14. After every push, GitHub runs them on Python 3.10, 3.12 and 3.14, on Windows and on Ubuntu |
+| Automated tests | 726 of 726 pass on Windows with Python 3.14. After every push, GitHub runs them on Python 3.10, 3.12 and 3.14, on Windows and on Ubuntu |
 | Search, with the real embedding model | the passage with the answer found for 66 of 66 questions. The right section found for 16 of 21 law questions that do not name the law. For the other 5 it is in the list of law that may fit, but the lawyer sees that list only if there is no answer: in 2 of these 5 |
 | Practice pack after a withdrawal | the same, byte for byte, as a pack made without that matter, for each of the 10 closed matters |
 | Access decisions | correct for all 207 test questions and all 5 access requests |
@@ -204,9 +204,10 @@ To run it with real models, follow [`prototype/README.md`](prototype/README.md).
 | Time of one question | search 0.25 seconds, answer 5.3 seconds (medians, one user). Six at once: median 16.5 seconds, and 95% within 27.9 |
 | Withdrawal with a real model | 9.7 seconds, because the model server empties its memory |
 | The page in the browser with a real model | sources after 0.9 to 1.9 seconds, answers to questions after 5 to 8 seconds, or 8 to 21 when the model server is set up for six at once, and a withdrawal in 21 to 24 seconds. One person in Chrome on the same laptop, on 28 December 2026. This was a trial, not a benchmark |
+| 30 new questions | 27 of 30 right. They were written after the build by somebody who knew the files, and asked once, with the real models, on 28 December 2026. Asked who buys Nanyuen Foods, it names the deal and not the buyer, but the quote beside it is right (question 10). Asked whether the liability cap also protects the Vendor in a case of fraud, it cites a judgment and not clause 9.3 of the signed agreement (question 3). The question whether an employer may take money out of the wages does not name the law, and it got no answer (question 22). [All answers](dataset/benchmark_results/new_questions.txt), and [the program](dataset/tools/new_questions.py) that counts them again without a model |
 | Eight jobs, two for each team | 2 to 20 seconds each, and a chronology at once. Every quote is real, but some lines read their quote wrongly. This was a trial, not a benchmark |
 
-The rows with a real model are the run of 27 December 2026 behind the [results](#results) above, on a laptop with an RTX 3050 and 6 GB. The jobs, the page in the browser and the offline proof came later. They do not change what the first request of a plain question sends to the model: a test compares the messages of ten core questions, letter for letter, with those of the benchmark. One change since then can only let more true quotes through: the check no longer minds whether an apostrophe is straight or curly. Answers can differ a little from run to run.
+The rows with a real model are the run of 27 December 2026 behind the [results](#results) above, on a laptop with an RTX 3050 and 6 GB. The new questions, the jobs, the page in the browser and the offline proof came later. They do not change what the first request of a plain question sends to the model: a test compares the messages of ten core questions, letter for letter, with those of the benchmark. One change since then can only let more true quotes through: the check no longer minds whether an apostrophe is straight or curly. Answers can differ a little from run to run.
 
 The speed and memory figures in the design note are for a server. They are calculations, not measurements. To measure on your own computer, use `dataset/tools/run_full_benchmark.py`.
 
